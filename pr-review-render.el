@@ -487,7 +487,7 @@ It will be inserted at the beginning."
     (let ((diffhunk-lines (split-string (alist-get 'diffHunk top-comment) "\n"))
           beg end)
       (setq beg (point))
-      ;; diffHunk may be very long, only keep last N lines
+      ;; diffHunk may be very long, only keep last N lines  (test change)
       (while (> (length diffhunk-lines) pr-review-diff-hunk-limit)
         (setq diffhunk-lines (cdr diffhunk-lines)))
       (pr-review--insert-fontified (string-join diffhunk-lines "\n") 'diff-mode
