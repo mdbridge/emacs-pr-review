@@ -484,6 +484,42 @@ It will be inserted at the beginning."
           "\n")
          )))))
 
+(defun pr-review--mark-diff-lines-unhighlighted (beg end margin)
+  "Keep the diff between BEG and END readable in the current section.
+Mark its lines so that the current section highlight skips them, except
+for the first MARGIN columns, which still show the highlight."
+  (save-excursion
+    (goto-char beg)
+    (while (< (point) end)
+      (put-text-property (min end (+ (point) margin))
+                         (min end (line-beginning-position 2))
+                         'pr-review-no-section-highlight t)
+      (forward-line))))
+
+(cl-defmethod magit-section-highlight :after ((_section magit-section)
+                                              &context (major-mode pr-review-mode))
+  "Remove the highlight from text marked `pr-review-no-section-highlight'."
+  (dolist (ov magit-section-highlight-overlays)
+    (let ((pos (overlay-start ov))
+          (end (overlay-end ov))
+          ranges)
+      ;; collect the parts of the overlay that should remain highlighted
+      (while (and pos (< pos end))
+        (let ((next (next-single-property-change
+                     pos 'pr-review-no-section-highlight nil end)))
+          (unless (get-text-property pos 'pr-review-no-section-highlight)
+            (push (cons pos next) ranges))
+          (setq pos next)))
+      (cond
+       ((null ranges)
+        (when pos (delete-overlay ov)))
+       (t
+        (move-overlay ov (caar ranges) (cdar ranges))
+        (dolist (range (cdr ranges))
+          (let ((new (copy-overlay ov)))
+            (move-overlay new (car range) (cdr range))
+            (push new magit-section-highlight-overlays))))))))
+
 (defun pr-review--insert-review-thread-section (top-comment review-thread)
   "Insert review thread section with TOP-COMMENT and REVIEW-THREAD."
 
@@ -542,6 +578,7 @@ It will be inserted at the beginning."
                                    pr-review-section-indent-width
                                    'pr-review-thread-diff-body-face)
       (setq end (point))
+      (pr-review--mark-diff-lines-unhighlighted beg end pr-review-section-indent-width)
       (make-button beg end
                    'face nil
                    'help-echo "Click to go to the line in diff."
