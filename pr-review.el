@@ -30,6 +30,7 @@
 (require 'pr-review-common)
 (require 'pr-review-api)
 (require 'pr-review-input)
+(require 'pr-review-outdated)
 (require 'pr-review-render)
 (require 'pr-review-action)
 
@@ -164,6 +165,9 @@ Which means that all sections are collapsed."
     (setq pr-diff (pr-review--fetch-compare-cached
                    (pr-review--current-commit-base)
                    (pr-review--current-commit-head)))
+    (unless (eq pr-review--forge 'gitlab)
+      (let-alist pr-info
+        (pr-review-outdated-prepare .reviewThreads.nodes .headRefOid)))
     (when-let ((section (magit-current-section)))
       (setq section-id (oref section value)))
     (let ((inhibit-read-only t))

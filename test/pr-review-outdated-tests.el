@@ -1,0 +1,379 @@
+;;; pr-review-outdated-tests.el --- Tests for placing review threads  -*- lexical-binding: t; -*-
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published by
+;; the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; Run with (dependencies must be installed as packages):
+;;   emacs -Q --batch -f package-initialize -L . \
+;;     -l test/pr-review-outdated-tests.el -f ert-run-tests-batch-and-exit
+
+;;; Code:
+
+(require 'ert)
+(require 'pr-review)
+
+(defun pr-review-tests--lines (&rest items)
+  "Return text made of ITEMS, each a line or a range (FROM . TO) of \"line N\"."
+  (mapconcat (lambda (item)
+               (if (consp item)
+                   (mapconcat (lambda (i) (format "line %d\n" i))
+                              (number-sequence (car item) (cdr item)) "")
+                 (concat item "\n")))
+             items ""))
+
+;;; Mapping lines
+
+(ert-deftest pr-review-outdated-test-map-line ()
+  ;; 3 lines added at the top, 20-22 rewritten as 5 lines, 40-41 removed
+  (let ((old (pr-review-tests--lines '(1 . 50)))
+        (new (pr-review-tests--lines "a" "b" "c" '(1 . 19) "v" "w" "x" "y" "z"
+                                     '(23 . 39) '(42 . 50))))
+    (pcase-dolist (`(,line ,expected ,label)
+                   '((1 4 "same line")
+                     (10 13 "same line")
+                     (19 22 "same line")
+                     (20 27 "no match; code here was rewritten")
+                     (21 27 "no match; code here was rewritten")
+                     (22 27 "no match; code here was rewritten")
+                     (23 28 "same line")
+                     (30 35 "same line")
+                     (39 44 "same line")
+                     (40 44 "no match; code here was removed")
+                     (41 44 "no match; code here was removed")
+                     (42 45 "same line")
+                     (50 53 "same line")))
+      (should (equal (cons line (pr-review-outdated--map-line old new line))
+                     (cons line (cons expected label)))))))
+
+(ert-deftest pr-review-outdated-test-map-line-edges ()
+  (let ((old (pr-review-tests--lines '(1 . 5)))
+        (removed "no match; code here was removed")
+        (bad "original line not found"))
+    (should (equal (pr-review-outdated--map-line old old 5) '(5 . "same line")))
+    ;; removed at the top and at the end; empty file
+    (should (equal (pr-review-outdated--map-line old (pr-review-tests--lines '(3 . 5)) 2)
+                   (cons 0 removed)))
+    (should (equal (pr-review-outdated--map-line old (pr-review-tests--lines '(1 . 3)) 5)
+                   (cons 3 removed)))
+    (should (equal (pr-review-outdated--map-line old "" 3) (cons 0 removed)))
+    ;; line added right after, and right before
+    (should (equal (pr-review-outdated--map-line
+                    old (pr-review-tests--lines '(1 . 3) "x" '(4 . 5)) 3)
+                   '(3 . "same line")))
+    (should (equal (pr-review-outdated--map-line
+                    old (pr-review-tests--lines '(1 . 3) "x" '(4 . 5)) 4)
+                   '(5 . "same line")))
+    ;; bad line numbers
+    (dolist (line '(6 0 nil))
+      (should (equal (pr-review-outdated--map-line old old line) (cons nil bad))))
+    ;; non-ASCII text, and something that looks like a hunk header
+    (should (equal (pr-review-outdated--map-line
+                    "\u00e9\n@@ -1 +1 @@\nz\n" "new\n\u00e9\n@@ -1 +1 @@\nz\n" 3)
+                   '(4 . "same line")))))
+
+;;; Placing threads
+
+(cl-defun pr-review-tests--thread (id &key (path "a.txt") (side "RIGHT") line start-line
+                                      original (outdated t) (type "LINE") (commit "old")
+                                      resolved)
+  "Return a fake review thread with ID, as fetched from GitHub."
+  `((id . ,id) (path . ,path) (diffSide . ,side) (line . ,line) (startLine . ,start-line)
+    (originalLine . ,original) (isOutdated . ,outdated) (subjectType . ,type)
+    (isResolved . ,resolved) (isCollapsed . nil)
+    (comments (nodes ((id . ,(concat id "-comment")) (databaseId . 1)
+                      (originalCommit . ,(and commit `((oid . ,commit))))
+                      (author (login . "bob")) (body . "hi") (bodyHTML . "<p>hi</p>")
+                      (createdAt . "2026-01-01T00:00:00Z")
+                      (diffHunk . "@@ -1 +1 @@\n-gone\n+quoted"))))))
+
+(defmacro pr-review-tests--with-files (files &rest body)
+  "Run BODY in a temporary PR buffer, where only FILES can be fetched.
+FILES is an alist from \"COMMIT:PATH\" to text, `unreadable', or `error'.
+The variable `requests' is the list of files requested by each fetch."
+  (declare (indent 1))
+  `(with-temp-buffer
+     (let (requests)
+       (setq pr-review--pr-path '("owner" "repo" 1))
+       (cl-letf (((symbol-function 'pr-review--execute-graphql-raw)
+                  (lambda (_query variables)
+                    (let ((names (mapcar #'cdr (cddr variables))))
+                      (push names requests)
+                      (when (seq-some (lambda (name)
+                                        (eq 'error (alist-get name ,files nil nil #'equal)))
+                                      names)
+                        (error "Fake failure"))
+                      `((repository
+                         . ,(mapcar
+                             (lambda (variable)
+                               (let ((file (alist-get (cdr variable) ,files nil nil #'equal)))
+                                 (cons (car variable)
+                                       (pcase file
+                                         ('nil nil)
+                                         ('unreadable '((__typename . "Commit")))
+                                         (_ `((__typename . "Blob") (text . ,file)
+                                              (isTruncated . nil)))))))
+                             (cddr variables))))))))
+         ,@body))))
+
+(defun pr-review-tests--placement (id)
+  "Return the placement of thread ID as a list."
+  (let ((placement (pr-review-outdated-lookup id)))
+    (list (pr-review-placement-side placement)
+          (pr-review-placement-line placement)
+          (pr-review-placement-label placement))))
+
+(ert-deftest pr-review-outdated-test-prepare ()
+  (pr-review-tests--with-files `(("old:a.txt" . ,(pr-review-tests--lines '(1 . 9)))
+                                 ("old2:a.txt" . ,(pr-review-tests--lines '(3 . 9)))
+                                 ("head:a.txt" . ,(pr-review-tests--lines "x" '(1 . 9)))
+                                 ("old:gone.txt" . "text\n")
+                                 ("old:sub" . unreadable)
+                                 ("head:sub" . unreadable))
+    (let ((threads
+           (list (pr-review-tests--thread "file" :type "FILE" :line 1)
+                 (pr-review-tests--thread "current" :outdated nil :line 7 :original 5)
+                 (pr-review-tests--thread "current-left" :outdated nil :side "LEFT" :line 8)
+                 (pr-review-tests--thread "left" :side "LEFT" :original 5)
+                 (pr-review-tests--thread "left-line" :side "LEFT" :line 6 :original 5)
+                 (pr-review-tests--thread "gone" :path "gone.txt" :original 1)
+                 (pr-review-tests--thread "no-old" :commit "lost" :original 1)
+                 (pr-review-tests--thread "no-commit" :commit nil :original 1)
+                 (pr-review-tests--thread "sub" :path "sub" :original 1)
+                 (pr-review-tests--thread "right" :original 5)
+                 (pr-review-tests--thread "right2" :commit "old2" :original 5))))
+      (pr-review-outdated-prepare threads "head")
+      (pcase-dolist (`(,id . ,expected)
+                     '(("file" nil nil "comment on whole file")
+                       ("current" "RIGHT" 7 "")
+                       ("current-left" "LEFT" 8 "")
+                       ("left" nil nil "left side not handled yet")
+                       ("left-line" "LEFT" 6 "GitHub's line")
+                       ("gone" nil nil "file deleted or renamed")
+                       ("no-old" nil nil "original version not available")
+                       ("no-commit" nil nil "original version not available")
+                       ("sub" nil nil "file not readable")
+                       ("right" "RIGHT" 6 "same line")
+                       ("right2" "RIGHT" 8 "same line")))
+        (should (equal (cons id (pr-review-tests--placement id)) (cons id expected))))
+      ;; files are fetched once, even over a refresh, unless the head changes
+      (should (= 1 (length requests)))
+      (should (equal (length (car requests)) (length (seq-uniq (car requests)))))
+      (pr-review-outdated-prepare threads "head")
+      (should (= 1 (length requests)))
+      (pr-review-outdated-prepare threads "head2")
+      (should (= 2 (length requests)))
+      (should (seq-every-p (lambda (name) (string-prefix-p "head2:" name)) (car requests))))))
+
+(ert-deftest pr-review-outdated-test-failures ()
+  (pr-review-tests--with-files '(("old:a.txt" . "a\n") ("head:a.txt" . "a\n")
+                                 ("old:bad.txt" . error))
+    (let ((pr-review-outdated--fetch-batch-size 2)
+          (threads (list (pr-review-tests--thread "ok" :original 1)
+                         (pr-review-tests--thread "bad" :path "bad.txt" :original 1)))
+          (inhibit-message t))
+      (pr-review-outdated-prepare threads "head")
+      ;; one failed request does not affect files in others, and is retried
+      (should (equal (pr-review-tests--placement "ok") '("RIGHT" 1 "same line")))
+      (should (equal (pr-review-tests--placement "bad") '(nil nil "file not readable")))
+      (should (= 2 (length requests)))
+      (pr-review-outdated-prepare threads "head")
+      (should (= 3 (length requests)))
+      ;; git not working
+      (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 128)))
+        (puthash '("old" . "a.txt") "b\n" pr-review-outdated--files)
+        (pr-review-outdated-prepare threads "head")
+        (should (equal (pr-review-tests--placement "ok")
+                       '(nil nil "could not compare versions")))))))
+
+(ert-deftest pr-review-outdated-test-status ()
+  (cl-flet ((status (line label &rest args)
+              (pr-review-outdated-status (apply #'pr-review-tests--thread "x" args)
+                                         (make-pr-review-placement :line line :label label))))
+    (should (equal (status 5 "" :outdated nil :line 5) ""))
+    (should (equal (status 5 "same line") "ADJUSTED (same line)"))
+    (should (equal (status 5 "same line" :line 6) "ADJUSTED (same line)"))
+    (should (equal (status 5 "same line" :line 5) "ADJUSTED (same line)"))
+    (should (equal (status 0 "removed") "ADJUSTED (removed)"))
+    (should (equal (status 6 "GitHub's line" :line 6 :side "LEFT") "OUTDATED (GitHub's line)"))
+    (should (equal (status nil "why") "OUTDATED (why)"))
+    (should (equal (status nil "whole file" :type "FILE" :line 1) "OUTDATED (whole file)"))
+    (should (equal (status nil "whole file" :type "FILE" :outdated nil :line 1)
+                   "(whole file)"))))
+
+;;; Drawing
+
+(defconst pr-review-tests--diff "\
+diff --git a.txt a.txt
+index 111..222 100644
+--- a.txt
++++ a.txt
+@@ -10,4 +10,3 @@
+ line 10
+-old 11
+ line 12
+-old 13
+@@ -30,2 +29,3 @@
+ line 30
++new 30
+ line 31
+diff --git b.txt b.txt
+index 111..222 100644
+--- b.txt
++++ b.txt
+@@ -1 +1 @@
+-old
++new
+diff --git old-name.txt new-name.txt
+similarity index 100%
+rename from old-name.txt
+rename to new-name.txt
+")
+
+(defun pr-review-tests--draw (specs &optional diff)
+  "Draw DIFF in the current buffer, with a link for each of SPECS.
+Each is (ID PATH SIDE LINE)."
+  (pr-review-mode)
+  (let ((inhibit-read-only t))
+    (magit-insert-section (pr-review--root-section)
+      (insert "conversation\n")
+      (magit-insert-section (pr-review--diff-section)
+        (magit-insert-heading "Files changed")
+        (pr-review--insert-diff (or diff pr-review-tests--diff)))
+      (insert "buttons\n")
+      (setq pr-review--in-diff-review-thread-links nil)
+      (pcase-dolist (`(,id ,path ,side ,line) specs)
+        (push (list (make-pr-review-placement :path path :side side :line line)
+                    (format "> %s " id) "details" id nil)
+              pr-review--in-diff-review-thread-links))
+      (pr-review--insert-in-diff-review-thread-links))
+    (magit-section-show magit-root-section)))
+
+(defun pr-review-tests--shown (&optional visible-only)
+  "Return the lines from the first file on, if VISIBLE-ONLY without hidden ones."
+  (save-excursion
+    (goto-char pr-review--diff-begin-point)
+    (let (lines)
+      (while (not (eobp))
+        (unless (and visible-only (invisible-p (point)))
+          (push (replace-regexp-in-string
+                 "Go to thread" ""
+                 (string-trim-right (buffer-substring-no-properties
+                                     (line-beginning-position) (line-end-position))))
+                lines))
+        (forward-line))
+      (mapcar #'string-trim-right (nreverse lines)))))
+
+(ert-deftest pr-review-outdated-test-draw ()
+  (with-temp-buffer
+    (pr-review-tests--draw
+     '(("after-all" "a.txt" "RIGHT" 90)
+       ("whole" "a.txt" nil nil)
+       ("ten" "a.txt" "RIGHT" 10)
+       ("twenty-a" "a.txt" "RIGHT" 20)
+       ("eighteen" "a.txt" "RIGHT" 18)
+       ("twenty-b" "a.txt" "RIGHT" 20)
+       ("zero" "a.txt" "RIGHT" 0)
+       ("nine" "a.txt" "RIGHT" 9)
+       ("ten-b" "a.txt" "RIGHT" 10)
+       ("left" "a.txt" "LEFT" 11)
+       ("left-hidden" "a.txt" "LEFT" 20)
+       ("whole-b" "a.txt" nil nil)
+       ("last" "b.txt" "RIGHT" 1)
+       ("no-hunks" "new-name.txt" "RIGHT" 5)
+       ("missing" "missing.txt" "RIGHT" 5)))
+    (should (equal (pr-review-tests--shown)
+                   '("modified   a.txt"
+                     "> whole"
+                     "> whole-b"
+                     "> zero"
+                     "[line 9, not part of the diff]"
+                     "> nine"
+                     "@@ -10,4 +10,3 @@"
+                     " line 10"
+                     "> ten"
+                     "> ten-b"
+                     "-old 11"
+                     "> left"
+                     " line 12"
+                     "-old 13"
+                     "[line 18, not part of the diff]"
+                     "> eighteen"
+                     "[line 20, not part of the diff]"
+                     "> twenty-a"
+                     "> twenty-b"
+                     "[old line 20, not part of the diff]"
+                     "> left-hidden"
+                     "@@ -30,2 +29,3 @@"
+                     " line 30"
+                     "+new 30"
+                     " line 31"
+                     "[line 90, not part of the diff]"
+                     "> after-all"
+                     "modified   b.txt"
+                     "@@ -1 +1 @@"
+                     "-old"
+                     "+new"
+                     "> last"
+                     "renamed    old-name.txt -> new-name.txt"
+                     "rename from old-name.txt"
+                     "rename to new-name.txt"
+                     "[line 5, not part of the diff]"
+                     "> no-hunks"
+                     "buttons")))
+    ;; nothing but diff lines can be commented on
+    (goto-char (point-min))
+    (while (re-search-forward "^\\(?:\\[\\|> \\)" nil t)
+      (should-not (pr-review--get-diff-line-info (point))))
+    ;; collapsing files hides everything in them
+    (dolist (path '("a.txt" "b.txt" "new-name.txt"))
+      (magit-section-hide (pr-review--find-diff-file-section path)))
+    (should (equal (pr-review-tests--shown t)
+                   '("modified   a.txt" "modified   b.txt"
+                     "renamed    old-name.txt -> new-name.txt" "buttons")))))
+
+(ert-deftest pr-review-outdated-test-draw-without-diff ()
+  (with-temp-buffer
+    (pr-review-mode)
+    (let ((inhibit-read-only t))
+      (magit-insert-section (pr-review--root-section)
+        (pr-review--insert-diff nil)
+        (setq pr-review--in-diff-review-thread-links
+              (list (list (make-pr-review-placement :path "a.txt" :side "RIGHT" :line 1)
+                          "> x " "details" "x" nil)))
+        (pr-review--insert-in-diff-review-thread-links)))
+    (should (equal (buffer-string) "Diff not available\n"))))
+
+(ert-deftest pr-review-outdated-test-goto-placement ()
+  (with-temp-buffer
+    (pr-review-tests--draw '(("whole" "a.txt" nil nil)
+                             ("zero" "a.txt" "RIGHT" 0)
+                             ("ten" "a.txt" "RIGHT" 10)
+                             ("twenty" "a.txt" "RIGHT" 20)))
+    (pcase-dolist (`(,path ,side ,line ,expected ,found)
+                   '(("a.txt" nil nil "modified   a.txt" t)
+                     ("a.txt" "RIGHT" 0 "> zero Go to thread" t)
+                     ("a.txt" "RIGHT" 10 " line 10" t)
+                     ("a.txt" "LEFT" 13 "-old 13" t)
+                     ("a.txt" "RIGHT" 20 "[line 20, not part of the diff]" t)
+                     ("missing.txt" "RIGHT" 20 "modified   a.txt" nil)))
+      (should (eq found (and (pr-review--goto-placement
+                              (make-pr-review-placement :path path :side side :line line))
+                             t)))
+      (should (equal (buffer-substring-no-properties
+                      (line-beginning-position) (line-end-position))
+                     expected)))))
+
+(provide 'pr-review-outdated-tests)
+;;; pr-review-outdated-tests.el ends here

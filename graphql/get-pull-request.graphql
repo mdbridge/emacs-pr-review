@@ -80,9 +80,11 @@ query($repo_owner:String!, $repo_name:String!, $pr_id:Int!) {
           isCollapsed
           isResolved
           isOutdated
+          subjectType
           path
           diffSide
           line
+          originalLine
           startDiffSide
           startLine
           id
@@ -90,6 +92,9 @@ query($repo_owner:String!, $repo_name:String!, $pr_id:Int!) {
             nodes {
               id
               databaseId
+              originalCommit {
+                oid
+              }
               viewerCanUpdate
               author {
                 login

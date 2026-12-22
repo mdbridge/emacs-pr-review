@@ -116,7 +116,7 @@
                      (and .position.diffRefs.headSha
                           (not (equal .position.diffRefs.headSha
                                       (let-alist pr-review--pr-info .diffRefs.headSha))))))
-         goto-diff-line-args)
+         placement)
     ;; use review-thread-section so that pr-review-reply-to-thread works
     (magit-insert-section section (pr-review--review-thread-section
                                     (alist-get 'id discussion)
@@ -132,18 +132,18 @@
           (oset section update-id .id)
           (when .position.filePath
             ;; filePath is the new file path. it's always the new file path regardless where is the comment
-            (setq goto-diff-line-args (if .position.newLine
-                                          (list .position.filePath "RIGHT" .position.newLine)
-                                        (list .position.filePath "LEFT" .position.oldLine))))
+            (setq placement (make-pr-review-placement
+                             :path .position.filePath
+                             :side (if .position.newLine "RIGHT" "LEFT")
+                             :line (or .position.newLine .position.oldLine))))
           (magit-insert-heading
             (propertize "Discussion by " 'face 'magit-section-heading)
             (pr-review--propertize-username .author.name)
-            (concat (when goto-diff-line-args
+            (concat (when placement
                       (concat " on "
                               (buttonize (format "%s:%s" .position.filePath (or .position.newLine .position.oldLine))
                                          (lambda (_)
-                                           (apply #'pr-review--jump-to-diff-line
-                                                  goto-diff-line-args))))))
+                                           (pr-review--jump-to-placement placement))))))
             " - "
             (pr-review--format-timestamp .createdAt)
             (when resolvable
@@ -180,8 +180,8 @@
           (insert "\n")))
     (insert "\n")
 
-    (when (and goto-diff-line-args (not outdated) (not pr-review--selected-commits))
-      (push (list goto-diff-line-args
+    (when (and placement (not outdated) (not pr-review--selected-commits))
+      (push (list placement
                   ;; title
                   (concat (format "> %s comments from " (length notes))
                           (string-join
@@ -193,7 +193,8 @@
                   ;; details
                   (let-alist first-note .body)
                   ;; href section id
-                  (alist-get 'id discussion))
+                  (alist-get 'id discussion)
+                  resolved)
             pr-review--in-diff-review-thread-links))))
 
 

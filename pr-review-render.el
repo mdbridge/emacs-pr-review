@@ -26,6 +26,7 @@
 
 (require 'pr-review-common)
 (require 'pr-review-action)
+(require 'pr-review-outdated)
 (require 'magit-section)
 (require 'magit-diff)
 (require 'markdown-mode)
@@ -38,7 +39,8 @@
 (defvar-local pr-review--in-diff-review-thread-links nil
   "(Only used during rendering) list of in-diff review thread links.
 This can be populated during rendering threads, and will be inserted into diffs at end of rendering.
-Format: list of (goto-diff-line-args  title  details  href-id)")
+Format: list of (placement  title  details  href-id  resolved),
+where placement is a `pr-review-placement'.")
 
 (defcustom pr-review-default-hide-commenter nil
   "List of names whose comments are hidden by default (not expanded)."
@@ -345,7 +347,8 @@ Windows on the selected frame are preferred over those on other frames."
   "Jump to the place that GOTO-FUNCTION moves point to, and recenter.
 GOTO-FUNCTION is called with no arguments; it should return non-nil if
 it found its target.  In that case, the target is also expanded if it is
-inside collapsed sections.
+inside collapsed sections.  If the value returned is a section, then that
+section is expanded instead of the one at the target.
 
 If the current buffer is also shown in another window, the jump happens
 in that window, leaving the selected window and its point alone.
@@ -353,8 +356,10 @@ in that window, leaving the selected window and its point alone.
 Return non-nil if the target was found."
   (let* ((window (pr-review--find-jump-window))
          (jump (lambda ()
-                 (prog1 (when (funcall goto-function)
-                          (let ((section (magit-current-section)))
+                 (prog1 (when-let* ((target (funcall goto-function)))
+                          (let ((section (if (magit-section-p target)
+                                             target
+                                           (magit-current-section))))
                             (while section
                               (when (oref section hidden)
                                 (magit-section-show section))
@@ -369,18 +374,90 @@ Return non-nil if the target was found."
       (setq found (funcall jump)))
     found))
 
-(defun pr-review--jump-to-diff-line (filepath diffside line &optional outdated)
-  "Jump to the diff line for FILEPATH, DIFFSIDE, and LINE.
-See `pr-review--goto-diff-line' for the arguments and `pr-review--jump'
-for which window is used.  Show a message if the line is not found, or
-if LINE is nil because the thread is OUTDATED.  (LINE is also nil for
-comments on a whole file, which need no message.)"
+(defun pr-review--find-diff-file-section (path)
+  "Return the file section for PATH in the diff, or nil if there is none."
+  (let ((pos pr-review--diff-begin-point)
+        found)
+    (while (and pos (not found))
+      (let ((section (get-text-property pos 'magit-section)))
+        (when (and section
+                   (magit-file-section-p section)
+                   (equal (oref section value) path))
+          (setq found section)))
+      (setq pos (next-single-property-change pos 'magit-section)))
+    found))
+
+(defun pr-review--find-line-in-file-section (section side line)
+  "Find where text about LINE on SIDE should go in file SECTION of the diff.
+Return (POSITION . SHOWN).  If LINE is in the diff or has a stand-in,
+SHOWN is t and POSITION is right after it.  Otherwise SHOWN is nil and
+POSITION is where LINE would be; if that is between hunks, it is before
+the header of the next one."
+  (save-excursion
+    (let ((line-prop (if (equal side "LEFT")
+                         'pr-review-diff-line-left
+                       'pr-review-diff-line-right))
+          (end (oref section end))
+          result)
+      (goto-char (oref section start))
+      (forward-line)  ;; skip the file heading
+      (while (and (not result) (< (point) end))
+        (let* ((hunk (and (looking-at-p "@@ ")
+                          (get-text-property (point) 'magit-section)))
+               (range (and hunk
+                           (magit-hunk-section-p hunk)
+                           (if (equal side "LEFT")
+                               (oref hunk from-range)
+                             (oref hunk to-range))))
+               (stand-in (get-text-property (point) 'pr-review-stand-in-line))
+               ;; the number of this line, or for headers, of the next line
+               (number (cond
+                        ((car range)
+                         ;; for empty ranges, git gives the line before
+                         (if (eql 0 (cadr range)) (1+ (car range)) (car range)))
+                        ((equal (car stand-in) side)
+                         (cdr stand-in))
+                        (t
+                         (alist-get 'line (get-text-property (point) line-prop))))))
+          (cond
+           ((null number))
+           ((> number line)
+            (setq result (cons (point) nil)))
+           ((and (= number line) (not range))
+            (setq result (cons (line-beginning-position 2) t)))))
+        (forward-line))
+      (or result (cons (marker-position end) nil)))))
+
+(defun pr-review--goto-placement (placement)
+  "Go to the line for PLACEMENT, a `pr-review-placement', in the diff.
+If it has no line, go to the heading of its file.  Return the section to
+be shown, or nil if the file is not in the diff, in which case go to the
+beginning of the diff."
+  (let ((section (pr-review--find-diff-file-section (pr-review-placement-path placement)))
+        (line (pr-review-placement-line placement)))
+    (cond
+     ((null section)
+      (goto-char pr-review--diff-begin-point)
+      nil)
+     ((null line)
+      (goto-char (oref section start))
+      section)
+     (t
+      (goto-char (car (pr-review--find-line-in-file-section
+                       section (pr-review-placement-side placement) line)))
+      (forward-line -1)
+      (or (get-text-property (point) 'magit-section)
+          section)))))
+
+(defun pr-review--jump-to-placement (placement &optional status)
+  "Jump to the line for PLACEMENT in the diff, see `pr-review--jump'.
+STATUS is shown as a message, if it is not nil or empty."
   (cond
-   ((not (pr-review--jump
-          (lambda () (pr-review--goto-diff-line filepath diffside line))))
-    (message "Line not found in the diff; showing the start of the diff"))
-   ((and outdated (null line))
-    (message "Thread is outdated; showing the file's first line in the diff"))))
+   ((not (pr-review--jump (lambda () (pr-review--goto-placement placement))))
+    (message "%s is not in the diff; showing the start of the diff"
+             (pr-review-placement-path placement)))
+   ((not (string-empty-p (or status "")))
+    (message "%s" status))))
 
 
 (define-fringe-bitmap 'pr-review-comment
@@ -442,33 +519,93 @@ It will be inserted at the beginning."
          (list 'pr-review-pending-review-thread pending-review-thread))))))
 
 
+(defun pr-review--insert-in-file-section (section position insert-function)
+  "Call INSERT-FUNCTION at POSITION, which is in file SECTION of the diff.
+Text inserted at the very end becomes part of SECTION, so that it is
+hidden when SECTION is collapsed."
+  (save-excursion
+    (let (ending-here)
+      ;; sections that are still being inserted have no end yet
+      (while (and section (oref section end) (= position (oref section end)))
+        (push section ending-here)
+        (setq section (oref section parent)))
+      (goto-char position)
+      (funcall insert-function)
+      (dolist (sec ending-here)
+        (set-marker (oref sec end) (point))))))
+
+(defun pr-review--insert-in-diff-stand-in-line (placement)
+  "Insert a stand-in for the line of PLACEMENT, unless it is in the diff.
+It does not have the properties of a diff line, so that it cannot be
+commented on."
+  (when-let* ((section (pr-review--find-diff-file-section (pr-review-placement-path placement)))
+              (side (pr-review-placement-side placement))
+              (line (pr-review-placement-line placement)))
+    (pcase-let ((`(,position . ,shown)
+                 (pr-review--find-line-in-file-section section side line)))
+      (unless shown
+        (pr-review--insert-in-file-section
+         section position
+         (lambda ()
+           (insert (propertize
+                    (concat (format "[%s %s, not part of the diff]"
+                                    (if (equal side "LEFT") "old line" "line")
+                                    line)
+                            (when-let* ((text (pr-review-outdated-line-text placement)))
+                              (concat "  " text))
+                            "\n")
+                    'face 'pr-review-in-diff-thread-title-face
+                    'pr-review-stand-in-line (cons side line)))))))))
+
+(defun pr-review--insert-in-diff-review-thread-link (placement title details id resolved)
+  "Insert a link to the review thread with ID in the diff at PLACEMENT.
+TITLE, DETAILS, and RESOLVED describe the thread.  Do nothing if the file
+is not in the diff."
+  (when-let* ((section (pr-review--find-diff-file-section (pr-review-placement-path placement))))
+    (pr-review--insert-in-file-section
+     section
+     (if-let* ((line (pr-review-placement-line placement)))
+         (car (pr-review--find-line-in-file-section
+               section (pr-review-placement-side placement) line))
+       (save-excursion
+         (goto-char (oref section start))
+         (line-beginning-position 2)))
+     (lambda ()
+       (insert
+        (apply
+         #'propertize
+         title
+         'face 'pr-review-in-diff-thread-title-face
+         'pr-review-eldoc-content details
+         (when pr-review-fringe-icons
+           (list 'line-prefix
+                 (propertize " " 'display (list 'left-fringe 'pr-review-comment
+                                                (if resolved
+                                                    'pr-review-fringe-comment-resolved
+                                                  'pr-review-fringe-comment-open)))))))
+       (insert-button
+        "Go to thread"
+        'face 'pr-review-button-face
+        'action (lambda (_)
+                  (unless (pr-review--jump
+                           (lambda () (pr-review--goto-section-with-value id)))
+                    (message "Thread not found"))))
+       (insert (propertize "\n" 'face 'pr-review-in-diff-thread-title-face))))))
+
 (defun pr-review--insert-in-diff-review-thread-links ()
   "Insert `pr-review--in-diff-review-thread-links' inside the diff section."
-  (dolist (item pr-review--in-diff-review-thread-links)
-    (pcase-let ((`(,goto-diff-line-args ,title ,details ,id) item))
-      (save-excursion
-        (when (apply #'pr-review--goto-diff-line goto-diff-line-args)
-          (forward-line)
-          (insert
-           (apply
-            #'propertize
-            title
-            'face 'pr-review-in-diff-thread-title-face
-            'pr-review-eldoc-content details
-            (when pr-review-fringe-icons
-              (list 'line-prefix
-                    (propertize " " 'display `(left-fringe pr-review-comment
-                                                           (if .isResolved
-                                                               pr-review-fringe-comment-resolved
-                                                             pr-review-fringe-comment-open)))))))
-          (insert-button
-           "Go to thread"
-           'face 'pr-review-button-face
-           'action (lambda (_)
-                     (unless (pr-review--jump
-                              (lambda () (pr-review--goto-section-with-value id)))
-                       (message "Thread not found"))))
-          (insert (propertize "\n" 'face 'pr-review-in-diff-thread-title-face)))))))
+  ;; Sort by line, then by order in the conversation.
+  (let ((items (seq-sort-by (lambda (item)
+                              (or (pr-review-placement-line (car item)) -1))
+                            #'<
+                            (reverse pr-review--in-diff-review-thread-links))))
+    (dolist (item items)
+      (when (< 0 (or (pr-review-placement-line (car item)) 0))
+        (pr-review--insert-in-diff-stand-in-line (car item))))
+    ;; Links for the same line are all inserted right after it, so the
+    ;; last one must be inserted first.
+    (dolist (item (reverse items))
+      (apply #'pr-review--insert-in-diff-review-thread-link item))))
 
 (defun pr-review--insert-in-diff-checkrun-annotation (annotation)
   "Insert CheckRun ANNOTATION inside the diff section."
@@ -522,99 +659,107 @@ for the first MARGIN columns, which still show the highlight."
 
 (defun pr-review--insert-review-thread-section (top-comment review-thread)
   "Insert review thread section with TOP-COMMENT and REVIEW-THREAD."
-
-  ;; append to pr-review--in-diff-review-thread-links first
-  (let-alist review-thread
-    ;; when only some commits are selected, in-diff review threads are not displayed.
-    ;; I don't have an easy way to know if certain review threads is for the selected commits.
-    (when (and (not .isOutdated) (null pr-review--selected-commits))
-      (push (list (list .path .diffSide .line)
-                  ;; title
-                  (concat (format "> %s comments from " (length .comments.nodes))
-                          (string-join
-                           (seq-uniq
-                            (mapcar (lambda (cmt)
-                                      (concat "@" (alist-get 'login (alist-get 'author cmt))))
-                                    .comments.nodes))
-                           ", ")
-                          (when .isResolved " - RESOLVED")
-                          "  ")
-                  ;; details
-                  (let-alist (car .comments.nodes)
-                    (concat (pr-review--propertize-username .author.login)
-                            ": " .body))
-                  ;; href section id
-                  .id)
-            pr-review--in-diff-review-thread-links)))
-
-  (magit-insert-section section (pr-review--review-thread-section
-                                 (alist-get 'id review-thread)
-                                 (eq t (alist-get 'isCollapsed review-thread)))
-    (oset section reply-id (alist-get 'id top-comment))
-    (oset section is-resolved (eq t (alist-get 'isResolved review-thread)))
+  (let (placement status)
+    ;; append to pr-review--in-diff-review-thread-links first
     (let-alist review-thread
-      (magit-insert-heading
-        (make-string pr-review-section-indent-width ?\s)
-        (propertize
-         (concat
-          .path (when .line (if .startLine
-                                (format ":%s-%s" .startLine .line)
-                              (format ":%s" .line))))
-         'face 'pr-review-thread-item-title-face)
-        (when (eq t .isResolved)
-          (concat " - " (propertize "RESOLVED" 'face 'pr-review-info-state-face)))
-        (when (eq t .isOutdated)
-          (concat " - " (propertize "OUTDATED" 'face 'pr-review-info-state-face)))))
-    (insert
-     (make-string pr-review-section-indent-width ?\s)
-     (propertize " \n" 'face 'pr-review-thread-diff-begin-face))
-    (let ((diffhunk-lines (split-string (alist-get 'diffHunk top-comment) "\n"))
-          beg end)
-      (setq beg (point))
-      ;; diffHunk may be very long, only keep last N lines
-      (while (> (length diffhunk-lines) pr-review-diff-hunk-limit)
-        (setq diffhunk-lines (cdr diffhunk-lines)))
-      (pr-review--insert-fontified (string-join diffhunk-lines "\n") 'diff-mode
-                                   pr-review-section-indent-width
-                                   'pr-review-thread-diff-body-face)
-      (setq end (point))
-      (pr-review--mark-diff-lines-unhighlighted beg end pr-review-section-indent-width)
-      (make-button beg end
-                   'face nil
-                   'help-echo "Click to go to the line in diff."
-                   'action (lambda (_)
-                             (let-alist review-thread
-                               (pr-review--jump-to-diff-line .path .diffSide .line
-                                                             (eq t .isOutdated))))))
-    (insert (propertize " \n" 'face 'pr-review-thread-diff-end-face))
-    (mapc (lambda (cmt)
-            (let-alist cmt
-              (magit-insert-section item-section (pr-review--review-thread-item-section .id)
-                (oset item-section databaseId .databaseId)
-                (oset item-section updatable .viewerCanUpdate)
-                (oset item-section body .body)
-                (oset item-section reaction-groups .reactionGroups)
-                (magit-insert-heading
-                  (make-string (* 2 pr-review-section-indent-width) ?\s)
-                  (pr-review--propertize-username .author.login)
-                  " - "
-                  (pr-review--format-timestamp .createdAt))
-                (pr-review--insert-html .bodyHTML (* 2 pr-review-section-indent-width)
-                                        'pr-review-thread-comment-face)
-                (pr-review--maybe-insert-reactions .reactionGroups (* 2 pr-review-section-indent-width))
-                (insert "\n"))))
-          (let-alist review-thread .comments.nodes))
+      (setq placement (pr-review-outdated-lookup .id)
+            status (pr-review-outdated-status review-thread placement))
+      ;; when only some commits are selected, in-diff review threads are not displayed.
+      ;; I don't have an easy way to know if certain review threads is for the selected commits.
+      (when (null pr-review--selected-commits)
+        (push (list placement
+                    ;; title
+                    (concat (format "> %s comments from " (length .comments.nodes))
+                            (string-join
+                             (seq-uniq
+                              (mapcar (lambda (cmt)
+                                        (concat "@" (alist-get 'login (alist-get 'author cmt))))
+                                      .comments.nodes))
+                             ", ")
+                            (when .isResolved " - RESOLVED")
+                            (unless (string-empty-p status) (concat " - " status))
+                            "  ")
+                    ;; details
+                    (let-alist (car .comments.nodes)
+                      (concat (pr-review--propertize-username .author.login)
+                              ": " .body))
+                    ;; href section id
+                    .id
+                    .isResolved)
+              pr-review--in-diff-review-thread-links)))
 
-    (insert (make-string (* 2 pr-review-section-indent-width) ?\s))
-    (insert-button "Reply to thread"
-                   'face 'pr-review-button-face
-                   'action 'pr-review-reply-to-thread)
-    (insert "  ")
-    (let ((resolved (eq t (alist-get 'isResolved review-thread))))
-      (insert-button (if resolved "Unresolve" "Resolve")
+    (magit-insert-section section (pr-review--review-thread-section
+                                   (alist-get 'id review-thread)
+                                   (eq t (alist-get 'isCollapsed review-thread)))
+      (oset section reply-id (alist-get 'id top-comment))
+      (oset section is-resolved (eq t (alist-get 'isResolved review-thread)))
+      (let-alist review-thread
+        (magit-insert-heading
+          (make-string pr-review-section-indent-width ?\s)
+          (propertize
+           (concat
+            .path
+            (let ((line (pr-review-placement-line placement)))
+              (cond
+               ((memq line '(nil 0)) nil)
+               ;; we only know the range if the thread is not outdated
+               ((and .startLine (not (eq t .isOutdated)))
+                (format ":%s-%s" .startLine line))
+               (t
+                (format ":%s" line)))))
+           'face 'pr-review-thread-item-title-face)
+          (when (eq t .isResolved)
+            (concat " - " (propertize "RESOLVED" 'face 'pr-review-info-state-face)))
+          (unless (string-empty-p status)
+            (concat " - " (propertize status 'face 'pr-review-info-state-face)))))
+      (insert
+       (make-string pr-review-section-indent-width ?\s)
+       (propertize " \n" 'face 'pr-review-thread-diff-begin-face))
+      (let ((diffhunk-lines (split-string (alist-get 'diffHunk top-comment) "\n"))
+            beg end)
+        (setq beg (point))
+        ;; diffHunk may be very long, only keep last N lines
+        (while (> (length diffhunk-lines) pr-review-diff-hunk-limit)
+          (setq diffhunk-lines (cdr diffhunk-lines)))
+        (pr-review--insert-fontified (string-join diffhunk-lines "\n") 'diff-mode
+                                     pr-review-section-indent-width
+                                     'pr-review-thread-diff-body-face)
+        (setq end (point))
+        (pr-review--mark-diff-lines-unhighlighted beg end pr-review-section-indent-width)
+        (make-button beg end
+                     'face nil
+                     'help-echo "Click to go to the line in diff."
+                     'action (lambda (_)
+                               (pr-review--jump-to-placement placement status))))
+      (insert (propertize " \n" 'face 'pr-review-thread-diff-end-face))
+      (mapc (lambda (cmt)
+              (let-alist cmt
+                (magit-insert-section item-section (pr-review--review-thread-item-section .id)
+                  (oset item-section databaseId .databaseId)
+                  (oset item-section updatable .viewerCanUpdate)
+                  (oset item-section body .body)
+                  (oset item-section reaction-groups .reactionGroups)
+                  (magit-insert-heading
+                    (make-string (* 2 pr-review-section-indent-width) ?\s)
+                    (pr-review--propertize-username .author.login)
+                    " - "
+                    (pr-review--format-timestamp .createdAt))
+                  (pr-review--insert-html .bodyHTML (* 2 pr-review-section-indent-width)
+                                          'pr-review-thread-comment-face)
+                  (pr-review--maybe-insert-reactions .reactionGroups (* 2 pr-review-section-indent-width))
+                  (insert "\n"))))
+            (let-alist review-thread .comments.nodes))
+
+      (insert (make-string (* 2 pr-review-section-indent-width) ?\s))
+      (insert-button "Reply to thread"
                      'face 'pr-review-button-face
-                     'action 'pr-review-resolve-thread))
-    (insert "\n\n")))
+                     'action 'pr-review-reply-to-thread)
+      (insert "  ")
+      (let ((resolved (eq t (alist-get 'isResolved review-thread))))
+        (insert-button (if resolved "Unresolve" "Resolve")
+                       'face 'pr-review-button-face
+                       'action 'pr-review-resolve-thread))
+      (insert "\n\n"))))
 
 (defun pr-review--insert-review-section (review top-comment-id-to-review-thread)
   "Insert review section for REVIEW and mapping TOP-COMMENT-ID-TO-REVIEW-THREAD."
