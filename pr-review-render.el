@@ -343,7 +343,7 @@ Windows on the selected frame are preferred over those on other frames."
     (or (seq-find other-window-p (get-buffer-window-list nil 'no-minibuf))
         (seq-find other-window-p (get-buffer-window-list nil 'no-minibuf 'visible)))))
 
-(defun pr-review--jump (goto-function)
+(defun pr-review--jump (goto-function &optional at-top)
   "Jump to the place that GOTO-FUNCTION moves point to, and recenter.
 GOTO-FUNCTION is called with no arguments; it should return non-nil if
 it found its target.  In that case, the target is also expanded if it is
@@ -351,7 +351,9 @@ inside collapsed sections.  If the value returned is a section, then that
 section is expanded instead of the one at the target.
 
 If the current buffer is also shown in another window, the jump happens
-in that window, leaving the selected window and its point alone.
+in that window, leaving the selected window and its point alone.  In that
+case, if AT-TOP is non-nil, scroll the target to the top of the window
+instead of its center.
 
 Return non-nil if the target was found."
   (let* ((window (pr-review--find-jump-window))
@@ -365,7 +367,7 @@ Return non-nil if the target was found."
                                 (magit-section-show section))
                               (setq section (oref section parent))))
                           t)
-                   (recenter))))
+                   (recenter (and window at-top 0)))))
          found)
     (if window
         (with-selected-window window
@@ -603,7 +605,8 @@ is not in the diff."
           'help-echo "Click to go to the thread."
           'action (lambda (_)
                     (unless (pr-review--jump
-                             (lambda () (pr-review--goto-section-with-value id)))
+                             (lambda () (pr-review--goto-section-with-value id))
+                             'at-top)
                       (message "Thread not found")))))))))
 
 (defun pr-review--insert-in-diff-review-thread-links ()
