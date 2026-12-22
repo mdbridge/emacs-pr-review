@@ -348,7 +348,9 @@ it found its target.  In that case, the target is also expanded if it is
 inside collapsed sections.
 
 If the current buffer is also shown in another window, the jump happens
-in that window, leaving the selected window and its point alone."
+in that window, leaving the selected window and its point alone.
+
+Return non-nil if the target was found."
   (let* ((window (pr-review--find-jump-window))
          (jump (lambda ()
                  (prog1 (when (funcall goto-function)
@@ -365,8 +367,20 @@ in that window, leaving the selected window and its point alone."
           (setq found (funcall jump)))
       (push-mark)
       (setq found (funcall jump)))
-    (unless found
-      (message "Jump target not found"))))
+    found))
+
+(defun pr-review--jump-to-diff-line (filepath diffside line &optional outdated)
+  "Jump to the diff line for FILEPATH, DIFFSIDE, and LINE.
+See `pr-review--goto-diff-line' for the arguments and `pr-review--jump'
+for which window is used.  Show a message if the line is not found, or
+if LINE is nil because the thread is OUTDATED.  (LINE is also nil for
+comments on a whole file, which need no message.)"
+  (cond
+   ((not (pr-review--jump
+          (lambda () (pr-review--goto-diff-line filepath diffside line))))
+    (message "Line not found in the diff; showing the start of the diff"))
+   ((and outdated (null line))
+    (message "Thread is outdated; showing the file's first line in the diff"))))
 
 
 (define-fringe-bitmap 'pr-review-comment
@@ -451,8 +465,9 @@ It will be inserted at the beginning."
            "Go to thread"
            'face 'pr-review-button-face
            'action (lambda (_)
-                     (pr-review--jump
-                      (lambda () (pr-review--goto-section-with-value id)))))
+                     (unless (pr-review--jump
+                              (lambda () (pr-review--goto-section-with-value id)))
+                       (message "Thread not found"))))
           (insert (propertize "\n" 'face 'pr-review-in-diff-thread-title-face)))))))
 
 (defun pr-review--insert-in-diff-checkrun-annotation (annotation)
@@ -532,9 +547,8 @@ It will be inserted at the beginning."
                    'help-echo "Click to go to the line in diff."
                    'action (lambda (_)
                              (let-alist review-thread
-                               (pr-review--jump
-                                (lambda ()
-                                  (pr-review--goto-diff-line .path .diffSide .line)))))))
+                               (pr-review--jump-to-diff-line .path .diffSide .line
+                                                             (eq t .isOutdated))))))
     (insert (propertize " \n" 'face 'pr-review-thread-diff-end-face))
     (mapc (lambda (cmt)
             (let-alist cmt
