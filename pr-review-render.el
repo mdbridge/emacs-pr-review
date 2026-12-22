@@ -334,6 +334,40 @@ return t on success."
     (goto-char (prop-match-beginning match))
     t))
 
+(defun pr-review--find-jump-window ()
+  "Return another visible window showing the current buffer, or nil if none.
+Windows on the selected frame are preferred over those on other frames."
+  (let ((other-window-p (lambda (window) (not (eq window (selected-window))))))
+    (or (seq-find other-window-p (get-buffer-window-list nil 'no-minibuf))
+        (seq-find other-window-p (get-buffer-window-list nil 'no-minibuf 'visible)))))
+
+(defun pr-review--jump (goto-function)
+  "Jump to the place that GOTO-FUNCTION moves point to, and recenter.
+GOTO-FUNCTION is called with no arguments; it should return non-nil if
+it found its target.  In that case, the target is also expanded if it is
+inside collapsed sections.
+
+If the current buffer is also shown in another window, the jump happens
+in that window, leaving the selected window and its point alone."
+  (let* ((window (pr-review--find-jump-window))
+         (jump (lambda ()
+                 (prog1 (when (funcall goto-function)
+                          (let ((section (magit-current-section)))
+                            (while section
+                              (when (oref section hidden)
+                                (magit-section-show section))
+                              (setq section (oref section parent))))
+                          t)
+                   (recenter))))
+         found)
+    (if window
+        (with-selected-window window
+          (setq found (funcall jump)))
+      (push-mark)
+      (setq found (funcall jump)))
+    (unless found
+      (message "Jump target not found"))))
+
 
 (define-fringe-bitmap 'pr-review-comment
   [#b0000000000000000
@@ -417,9 +451,8 @@ It will be inserted at the beginning."
            "Go to thread"
            'face 'pr-review-button-face
            'action (lambda (_)
-                     (push-mark)
-                     (pr-review--goto-section-with-value id)
-                     (recenter)))
+                     (pr-review--jump
+                      (lambda () (pr-review--goto-section-with-value id)))))
           (insert (propertize "\n" 'face 'pr-review-in-diff-thread-title-face)))))))
 
 (defun pr-review--insert-in-diff-checkrun-annotation (annotation)
@@ -498,10 +531,10 @@ It will be inserted at the beginning."
                    'face nil
                    'help-echo "Click to go to the line in diff."
                    'action (lambda (_)
-                             (push-mark)
                              (let-alist review-thread
-                               (pr-review--goto-diff-line .path .diffSide .line)
-                               (recenter)))))
+                               (pr-review--jump
+                                (lambda ()
+                                  (pr-review--goto-diff-line .path .diffSide .line)))))))
     (insert (propertize " \n" 'face 'pr-review-thread-diff-end-face))
     (mapc (lambda (cmt)
             (let-alist cmt

@@ -142,9 +142,10 @@
                       (concat " on "
                               (buttonize (format "%s:%s" .position.filePath (or .position.newLine .position.oldLine))
                                          (lambda (_)
-                                           (push-mark)
-                                           (apply #'pr-review--goto-diff-line goto-diff-line-args)
-                                           (recenter))))))
+                                           (pr-review--jump
+                                            (lambda ()
+                                              (apply #'pr-review--goto-diff-line
+                                                     goto-diff-line-args))))))))
             " - "
             (pr-review--format-timestamp .createdAt)
             (when resolvable
