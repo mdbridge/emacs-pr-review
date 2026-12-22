@@ -357,7 +357,7 @@ Return non-nil if the target was found."
   (let* ((window (pr-review--find-jump-window))
          (jump (lambda ()
                  (prog1 (when-let* ((target (funcall goto-function)))
-                          (let ((section (if (magit-section-p target)
+                          (let ((section (if (eieio-object-p target)
                                              target
                                            (magit-current-section))))
                             (while section
@@ -428,6 +428,13 @@ the header of the next one."
         (forward-line))
       (or result (cons (marker-position end) nil)))))
 
+(defun pr-review--goto-thread-link (thread-id)
+  "Go to the link to the thread with THREAD-ID in the diff, if there is one."
+  (when-let* ((match (save-excursion
+                       (goto-char pr-review--diff-begin-point)
+                       (text-property-search-forward 'pr-review-thread-link thread-id #'equal))))
+    (goto-char (prop-match-beginning match))))
+
 (defun pr-review--goto-placement (placement)
   "Go to the line for PLACEMENT, a `pr-review-placement', in the diff.
 If it has no line, go to the heading of its file.  Return the section to
@@ -449,11 +456,14 @@ beginning of the diff."
       (or (get-text-property (point) 'magit-section)
           section)))))
 
-(defun pr-review--jump-to-placement (placement &optional status)
-  "Jump to the line for PLACEMENT in the diff, see `pr-review--jump'.
-STATUS is shown as a message, if it is not nil or empty."
+(defun pr-review--jump-to-placement (placement thread-id &optional status)
+  "Jump to the link to thread THREAD-ID in the diff, see `pr-review--jump'.
+If there is no link, jump to the line for PLACEMENT instead.  STATUS is
+shown as a message, if it is not nil or empty."
   (cond
-   ((not (pr-review--jump (lambda () (pr-review--goto-placement placement))))
+   ((not (pr-review--jump (lambda ()
+                            (prog1 (pr-review--goto-placement placement)
+                              (pr-review--goto-thread-link thread-id)))))
     (message "%s is not in the diff; showing the start of the diff"
              (pr-review-placement-path placement)))
    ((not (string-empty-p (or status "")))
@@ -571,26 +581,30 @@ is not in the diff."
          (goto-char (oref section start))
          (line-beginning-position 2)))
      (lambda ()
-       (insert
-        (apply
-         #'propertize
-         title
-         'face 'pr-review-in-diff-thread-title-face
-         'pr-review-eldoc-content details
-         (when pr-review-fringe-icons
-           (list 'line-prefix
-                 (propertize " " 'display (list 'left-fringe 'pr-review-comment
-                                                (if resolved
-                                                    'pr-review-fringe-comment-resolved
-                                                  'pr-review-fringe-comment-open)))))))
-       (insert-button
-        "Go to thread"
-        'face 'pr-review-button-face
-        'action (lambda (_)
-                  (unless (pr-review--jump
-                           (lambda () (pr-review--goto-section-with-value id)))
-                    (message "Thread not found"))))
-       (insert (propertize "\n" 'face 'pr-review-in-diff-thread-title-face))))))
+       (let ((start (point)))
+         (insert
+          (apply
+           #'propertize
+           title
+           'face 'pr-review-in-diff-thread-title-face
+           'pr-review-eldoc-content details
+           'pr-review-thread-link id
+           (when pr-review-fringe-icons
+             (list 'line-prefix
+                   (propertize " " 'display (list 'left-fringe 'pr-review-comment
+                                                  (if resolved
+                                                      'pr-review-fringe-comment-resolved
+                                                    'pr-review-fringe-comment-open))))))
+          (propertize "Go to thread" 'face 'pr-review-button-face)
+          (propertize "\n" 'face 'pr-review-in-diff-thread-title-face))
+         ;; the whole line is a button, although only the last part looks like it
+         (make-text-button
+          start (point)
+          'help-echo "Click to go to the thread."
+          'action (lambda (_)
+                    (unless (pr-review--jump
+                             (lambda () (pr-review--goto-section-with-value id)))
+                      (message "Thread not found")))))))))
 
 (defun pr-review--insert-in-diff-review-thread-links ()
   "Insert `pr-review--in-diff-review-thread-links' inside the diff section."
@@ -730,7 +744,8 @@ for the first MARGIN columns, which still show the highlight."
                      'face nil
                      'help-echo "Click to go to the line in diff."
                      'action (lambda (_)
-                               (pr-review--jump-to-placement placement status))))
+                               (pr-review--jump-to-placement
+                                placement (alist-get 'id review-thread) status))))
       (insert (propertize " \n" 'face 'pr-review-thread-diff-end-face))
       (mapc (lambda (cmt)
               (let-alist cmt

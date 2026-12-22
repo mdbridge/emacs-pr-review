@@ -375,5 +375,55 @@ Each is (ID PATH SIDE LINE)."
                       (line-beginning-position) (line-end-position))
                      expected)))))
 
+(ert-deftest pr-review-outdated-test-jump ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (pr-review-tests--draw '(("whole" "a.txt" nil nil)
+                               ("ten" "a.txt" "RIGHT" 10)
+                               ("ten-b" "a.txt" "RIGHT" 10)
+                               ("last" "a.txt" "RIGHT" 90)))
+      (cl-flet ((jump (id line)
+                  (let ((inhibit-message t))
+                    (pr-review--jump-to-placement
+                     (make-pr-review-placement :path "a.txt" :side "RIGHT" :line line) id))
+                  (should-not (invisible-p (point)))
+                  (buffer-substring-no-properties
+                   (line-beginning-position) (line-end-position))))
+        ;; to the thread's own link, even if collapsed
+        (dolist (collapse '(nil t))
+          (pcase-dolist (`(,id ,line) '(("whole" nil) ("ten" 10) ("ten-b" 10) ("last" 90)))
+            (when collapse
+              (let ((file (pr-review--find-diff-file-section "a.txt")))
+                (mapc #'magit-section-hide (oref file children))
+                (magit-section-hide file)))
+            (should (equal (jump id line) (format "> %s Go to thread" id)))))
+        ;; without a link, to the line
+        (should (equal (jump "unknown" 11) " line 12"))))))
+
+(ert-deftest pr-review-outdated-test-link-line-is-button ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (pr-review-tests--draw '(("ten" "a.txt" "RIGHT" 10)))
+      (let (jumped)
+        (cl-letf (((symbol-function 'pr-review--goto-section-with-value)
+                   (lambda (id) (push id jumped) (point))))
+          (pr-review--goto-thread-link "ten")
+          (let ((beg (point))
+                (end (line-end-position)))
+            (dolist (pos (number-sequence beg end))
+              (setq jumped nil)
+              (goto-char pos)
+              (should (eq (key-binding (kbd "RET")) 'push-button))
+              (push-button)
+              (should (equal jumped '("ten"))))
+            ;; but not on the lines around it
+            (should-not (button-at (1- beg)))
+            (should-not (button-at (1+ end)))
+            ;; only the last part looks like a button
+            (should (eq (get-text-property beg 'face) 'pr-review-in-diff-thread-title-face))
+            (should (eq (get-text-property (1- end) 'face) 'pr-review-button-face))))))))
+
 (provide 'pr-review-outdated-tests)
 ;;; pr-review-outdated-tests.el ends here

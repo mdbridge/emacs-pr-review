@@ -143,7 +143,8 @@
                       (concat " on "
                               (buttonize (format "%s:%s" .position.filePath (or .position.newLine .position.oldLine))
                                          (lambda (_)
-                                           (pr-review--jump-to-placement placement))))))
+                                           (pr-review--jump-to-placement
+                                            placement (alist-get 'id discussion)))))))
             " - "
             (pr-review--format-timestamp .createdAt)
             (when resolvable
