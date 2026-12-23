@@ -351,6 +351,15 @@ commit checked out, or nil if there is no such buffer."
     (when-let* ((buffer (or exact same-branch recent)))
       (cons buffer (and exact t)))))
 
+(defun pr-review--pop-to-other-window (buffer)
+  "Select a window showing BUFFER other than the selected one."
+  (pop-to-buffer buffer
+                 '((display-buffer-reuse-window
+                    display-buffer-pop-up-window
+                    display-buffer-use-some-window)
+                   (inhibit-same-window . t)
+                   (reusable-frames . visible))))
+
 ;;;###autoload
 (defun pr-review-goto-line-in-diff ()
   "Go from the current line of a file to its place in the diff of an open PR.
@@ -371,12 +380,7 @@ that is."
          (found (or (pr-review--find-buffer-for-file path)
                     (user-error "No open PR of this repository changes %s" path)))
          result)
-    (pop-to-buffer (car found)
-                   '((display-buffer-reuse-window
-                      display-buffer-pop-up-window
-                      display-buffer-use-some-window)
-                     (inhibit-same-window . t)
-                     (reusable-frames . visible)))
+    (pr-review--pop-to-other-window (car found))
     (push-mark nil 'nomsg)
     (pr-review--goto-and-show
      (lambda ()
@@ -398,6 +402,76 @@ that is."
                           "your checkout is not at the PR's head, so lines may be off")))))
       (when notes
         (message "%s" (string-join notes "; "))))))
+
+(defvar pr-review-checkout-directory "~/sandbox/pr-review-test"
+  "Top directory of the git checkout where `pr-review-goto-line-in-file' looks.")
+
+(defun pr-review--file-line-at-point ()
+  "Return (PATH . LINE) for the file and right-side line at point in the diff.
+For a deleted line or a hunk header, use the next right-side line or, if
+there is none in the hunk, the previous one.  For a comment shown in the
+diff, use the line it is about.  LINE is nil if point is on the heading of
+a file, or the file has no such lines.  Return nil if point is not on a
+file in the diff."
+  (save-excursion
+    (forward-line 0)
+    ;; comments come right after the line that they are about
+    (while (and (or (get-text-property (point) 'pr-review-thread-link)
+                    (get-text-property (point) 'pr-review-pending-review-thread))
+                (zerop (forward-line -1))))
+    (let ((section
+           ;; not every line has a section of its own, e.g., stand-in lines
+           (seq-find (lambda (section)
+                       (and (<= (oref section start) (point))
+                            (< (point) (oref section end))))
+                     (pr-review--find-all-file-sections magit-root-section)))
+          (hunk (get-text-property (point) 'magit-section))
+          (right-line (lambda ()
+                        (or (alist-get 'line (get-text-property
+                                              (point) 'pr-review-diff-line-right))
+                            (let ((stand-in (get-text-property
+                                             (point) 'pr-review-stand-in-line)))
+                              (and (equal (car stand-in) "RIGHT")
+                                   (cdr stand-in)))))))
+      (when section
+        (let* ((start (point))
+               (limits (if (magit-hunk-section-p hunk) hunk section))
+               (find (lambda (step)
+                       (goto-char start)
+                       (let (line)
+                         (while (and (not (setq line (funcall right-line)))
+                                     (zerop (forward-line step))
+                                     (<= (oref limits start) (point))
+                                     (< (point) (oref limits end))))
+                         line))))
+          (cons (oref section value)
+                (unless (= start (oref section start))
+                  (or (funcall find 1)
+                      (funcall find -1)))))))))
+
+(defun pr-review-goto-line-in-file ()
+  "Go from the current line of the diff to its place in the file itself.
+The file is opened from `pr-review-checkout-directory', which should have
+the head of the PR checked out.  See `pr-review--file-line-at-point' for
+which line is used."
+  (interactive)
+  (let* ((target (or (pr-review--file-line-at-point)
+                     (user-error "Point is not on a file in the diff")))
+         (line (cdr target))
+         (head (pr-review--current-commit-head))
+         (file (expand-file-name (car target) pr-review-checkout-directory)))
+    (unless (file-exists-p file)
+      (user-error "There is no file %s" file))
+    (pr-review--pop-to-other-window (find-file-noselect file))
+    (when line
+      (push-mark nil 'nomsg)
+      (when (buffer-narrowed-p)
+        (widen))
+      (goto-char (point-min))
+      (forward-line (1- line))
+      (recenter))
+    (unless (equal head (magit-rev-parse "HEAD"))
+      (message "your checkout is not at the PR's head, so lines may be off"))))
 
 
 (provide 'pr-review)

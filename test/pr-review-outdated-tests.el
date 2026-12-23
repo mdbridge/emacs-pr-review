@@ -515,5 +515,31 @@ index 111..222 100644
                     (kill-buffer buffer))))
               buffers)))))
 
+(ert-deftest pr-review-goto-test-file-line-at-point ()
+  (with-temp-buffer
+    (pr-review-tests--draw '(("ten" "a.txt" "RIGHT" 10)
+                             ("ten-b" "a.txt" "RIGHT" 10)
+                             ("twenty" "a.txt" "RIGHT" 20)
+                             ("whole" "a.txt" nil nil)))
+    (pcase-dolist (`(,regexp . ,expected)
+                   '(("^ line 10" "a.txt" . 10)
+                     ("^\\+new 30" "a.txt" . 30)
+                     ("^-old 11" "a.txt" . 11)  ; next line
+                     ("^-old 13" "a.txt" . 11)  ; none after it in the hunk
+                     ("^@@ -30" "a.txt" . 29)
+                     ("^> ten " "a.txt" . 10)
+                     ("^> ten-b " "a.txt" . 10)
+                     ("^\\[line 20" "a.txt" . 20)
+                     ("^> twenty " "a.txt" . 20)
+                     ("^> whole " "a.txt")
+                     ("^-old$" "b.txt" . 1)
+                     ("^.*new-name.txt" "new-name.txt")))
+      (goto-char pr-review--diff-begin-point)
+      (re-search-forward regexp)
+      (should (equal (cons regexp (pr-review--file-line-at-point))
+                     (cons regexp expected))))
+    (goto-char (point-min))
+    (should-not (pr-review--file-line-at-point))))
+
 (provide 'pr-review-outdated-tests)
 ;;; pr-review-outdated-tests.el ends here

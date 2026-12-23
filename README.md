@@ -81,6 +81,7 @@ This package provides the following entrypoint:
 - `M-x pr-review-search-open`: search in github and select a PR from search result.
 - `M-x pr-review-search`: like above, but list results in a buffer
 - `M-x pr-review-goto-line-in-diff`: from a line of a file in a checkout of the PR, go to the same place in the diff of the PR, which must already be open.  On a line with git-gutter's deletion sign, go to the deleted lines.
+- `M-x pr-review-goto-line-in-file`: the reverse; from a line of the diff, go to the same place in the file itself, in the checkout at `pr-review-checkout-directory`.
 
 Suggested config (especially for evil users):
 
