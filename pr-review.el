@@ -403,7 +403,7 @@ that is."
       (when notes
         (message "%s" (string-join notes "; "))))))
 
-(defvar pr-review-checkout-directory "~/sandbox/pr-review-test"
+(defvar pr-review-checkout-directory "~/code/yugabyte-db"
   "Top directory of the git checkout where `pr-review-goto-line-in-file' looks.")
 
 (defun pr-review--file-line-at-point ()
