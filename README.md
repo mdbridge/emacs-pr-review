@@ -9,8 +9,6 @@ Review Github / GitLab Pull Request (Merge Request) from Emacs!
 
 ## Prepare
 
-### Install
-
 [![](https://melpa.org/packages/pr-review-badge.svg)](https://melpa.org/#/pr-review)
 
 ### Setup token
@@ -76,9 +74,7 @@ For github enterprise, just for reference:
 
 This package provides the following entrypoint:
 
-- `M-x pr-review`: open a PR / MR with given URL (supports both GitHub and GitLab URLs).
 - `M-x pr-review-notification`: list notifications (GitHub notifications or GitLab To-Do items) in a buffer, and open PRs/MRs from it
-- `M-x pr-review-search-open`: search in github and select a PR from search result.
 - `M-x pr-review-search`: like above, but list results in a buffer
 
 Suggested config (especially for evil users):
@@ -162,4 +158,3 @@ Actions in this buffer works like `dired`: items are first marked, then executed
 - `C-c C-r` (`r` for evil users): mark as read. Note that items are automatically marked as read when opened.
 - `C-c C-d` (`d` for evil users): mark as unsubscribe (delete).
 - `C-c C-s` (`x` for evil users): execute marks
-- `C-c C-u` (`u` for evil users): unmark item

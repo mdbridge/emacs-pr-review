@@ -27,11 +27,8 @@
 (require 'pr-review-api)
 (require 'markdown-mode)
 
-(defvar-local pr-review--input-saved-window-config nil)
 (defvar-local pr-review--input-exit-callback nil)
 (defvar-local pr-review--input-allow-empty nil)
-(defvar-local pr-review--input-refresh-after-exit nil)
-(defvar-local pr-review--input-prev-marker nil)
 
 (defvar pr-review-input-mode-map
   (let ((map (make-sparse-keymap)))
@@ -47,7 +44,7 @@
   (setq-local truncate-lines nil))
 
 (defun pr-review-input-abort ()
-  "Abort current comment input buffer, discard content."
+  "Abort current comment input buffer, discard content."  ;; TEST: changed
   (interactive)
   (unless (eq major-mode 'pr-review-input-mode) (error "Invalid mode"))
   (let ((saved-window-config pr-review--input-saved-window-config))
@@ -68,6 +65,8 @@
                 "Mention user: "
                 (hash-table-keys assignable-users)
                 nil 'require-match)))
+;; TEST: added line 1
+;; TEST: added line 2
     (insert "@" user " ")))
 
 (declare-function pr-review-refresh "pr-review")

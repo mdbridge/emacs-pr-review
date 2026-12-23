@@ -1,5 +1,3 @@
-;;; pr-review-common.el --- Common definitions for pr-review  -*- lexical-binding: t; -*-
-
 ;; Copyright (C) 2021  Yikai Zhao
 
 ;; Author: Yikai Zhao <yikai@z1k.dev>
@@ -37,9 +35,7 @@
 (defface pr-review-state-face
   '((t :inherit bold))
   "Face used for default state keywords."
-  :group 'pr-review)
 
-(defface pr-review-error-state-face
   '((t :inherit font-lock-warning-face :weight bold))
   "Face used for error state (e.g. changes requested)."
   :group 'pr-review)
@@ -57,9 +53,6 @@
 (defface pr-review-author-face
   '((t :inherit font-lock-keyword-face))
   "Face used for author names."
-  :group 'pr-review)
-
-(defface pr-review-check-face
   '((t :inherit pr-review-author-face))
   "Face used for check names."
   :group 'pr-review)
@@ -77,8 +70,8 @@
 (defface pr-review-hash-face
   '((t :inherit font-lock-comment-face))
   "Face used for commit hash."
-  :group 'pr-review)
-
+  :group 'pr-review)  ;; TEST: changed
+  ;; TEST: changed
 (defface pr-review-label-face
   '((t :box t :foregroud "black"))
   "Face used for labels."
@@ -98,6 +91,8 @@
   '((t))
   "Extra face added to the body of thread diff hunk."
   :group 'pr-review)
+;; TEST: added line 1
+;; TEST: added line 2
 
 (defface pr-review-thread-diff-end-face
   '((t :overline t :extend t :inherit font-lock-comment-face))
@@ -246,5 +241,3 @@ and BODY is the method body."
   `(cl-defmethod ,name (,@args &context (pr-review--forge (eql 'gitlab)))
      ,@body))
 
-(provide 'pr-review-common)
-;;; pr-review-common.el ends here
