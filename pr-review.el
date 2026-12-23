@@ -305,6 +305,100 @@ This function is the same as `pr-review',
 but it can be used in `browse-url-handlers' with `pr-review-url-parse'."
   (pr-review url new-window))
 
+(defvar git-gutter-mode)
+(defvar git-gutter:diffinfos)
+(declare-function git-gutter-hunk-type "ext:git-gutter")
+(declare-function git-gutter-hunk-start-line "ext:git-gutter")
+
+(defun pr-review--at-git-gutter-deletion-p (line)
+  "Return non-nil if git-gutter shows a deletion sign on LINE."
+  (and (bound-and-true-p git-gutter-mode)
+       (seq-some (lambda (hunk)
+                   (and (eq (git-gutter-hunk-type hunk) 'deleted)
+                        (= (git-gutter-hunk-start-line hunk) line)))
+                 git-gutter:diffinfos)))
+
+(defun pr-review--find-buffer-for-file (path)
+  "Find the PrReview buffer to use for PATH in the current git repository.
+Consider only buffers for this repository with PATH in their diff.  Prefer
+one whose head is the commit checked out, then one for the current branch,
+then the most recently used.
+
+Return (BUFFER . EXACT), where EXACT is non-nil if the head of BUFFER is the
+commit checked out, or nil if there is no such buffer."
+  (let* ((head (magit-rev-parse "HEAD"))
+         (branch (magit-get-current-branch))
+         (repo-names (mapcar (lambda (line)
+                               (file-name-base
+                                (directory-file-name (cadr (split-string line)))))
+                             (magit-git-lines "remote" "-v")))
+         same-branch recent exact)
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (when (and (eq major-mode 'pr-review-mode)
+                   pr-review--pr-info
+                   pr-review--diff-begin-point)
+          (let ((exact-p (and head (equal head (pr-review--current-commit-head)))))
+            (when (and (or exact-p
+                           (member (cadr pr-review--pr-path) repo-names))
+                       (pr-review--find-diff-file-section path))
+              (when exact-p
+                (setq exact (or exact buffer)))
+              (when (and branch
+                         (equal branch (alist-get 'headRefName pr-review--pr-info)))
+                (setq same-branch (or same-branch buffer)))
+              (setq recent (or recent buffer)))))))
+    (when-let* ((buffer (or exact same-branch recent)))
+      (cons buffer (and exact t)))))
+
+;;;###autoload
+(defun pr-review-goto-line-in-diff ()
+  "Go from the current line of a file to its place in the diff of an open PR.
+The file should be as in the head of the PR; see
+`pr-review--find-buffer-for-file' for which PR is used.
+
+If git-gutter shows a deletion sign on this line, go to the deleted lines.
+Otherwise go to this line or, if it is not in the diff, the nearest one
+that is."
+  (interactive)
+  (let* ((file (or (buffer-file-name (buffer-base-buffer))
+                   (user-error "This buffer is not visiting a file")))
+         (root (or (magit-toplevel)
+                   (user-error "This file is not in a git repository")))
+         (path (file-relative-name (file-truename file) (file-truename root)))
+         (line (line-number-at-pos nil 'absolute))
+         (deleted (pr-review--at-git-gutter-deletion-p line))
+         (found (or (pr-review--find-buffer-for-file path)
+                    (user-error "No open PR of this repository changes %s" path)))
+         result)
+    (pop-to-buffer (car found)
+                   '((display-buffer-reuse-window
+                      display-buffer-pop-up-window
+                      display-buffer-use-some-window)
+                     (inhibit-same-window . t)
+                     (reusable-frames . visible)))
+    (push-mark nil 'nomsg)
+    (pr-review--goto-and-show
+     (lambda ()
+       (let ((section (pr-review--find-diff-file-section path)))
+         (setq result (pr-review--goto-nearest-line section line deleted))
+         (or (get-text-property (point) 'magit-section)
+             section))))
+    (recenter)
+    (let ((notes (delq nil
+                       (list
+                        (cond
+                         ((null result)
+                          "the diff shows no lines of this file")
+                         ((and (numberp result) (/= result line))
+                          (format "line %d is not in the diff; nearest is %d" line result))
+                         ((and deleted (numberp result))
+                          "the PR does not delete anything here"))
+                        (unless (cdr found)
+                          "your checkout is not at the PR's head, so lines may be off")))))
+      (when notes
+        (message "%s" (string-join notes "; "))))))
+
 
 (provide 'pr-review)
 ;;; pr-review.el ends here

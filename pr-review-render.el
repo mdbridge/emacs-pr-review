@@ -343,6 +343,20 @@ Windows on the selected frame are preferred over those on other frames."
     (or (seq-find other-window-p (get-buffer-window-list nil 'no-minibuf))
         (seq-find other-window-p (get-buffer-window-list nil 'no-minibuf 'visible)))))
 
+(defun pr-review--goto-and-show (goto-function)
+  "Call GOTO-FUNCTION to move point to a target, and expand the target.
+See `pr-review--jump' for GOTO-FUNCTION.  Return t if the target was
+found, and nil otherwise."
+  (when-let* ((target (funcall goto-function)))
+    (let ((section (if (eieio-object-p target)
+                       target
+                     (magit-current-section))))
+      (while section
+        (when (oref section hidden)
+          (magit-section-show section))
+        (setq section (oref section parent))))
+    t))
+
 (defun pr-review--jump (goto-function &optional at-top)
   "Jump to the place that GOTO-FUNCTION moves point to, and recenter.
 GOTO-FUNCTION is called with no arguments; it should return non-nil if
@@ -358,15 +372,7 @@ instead of its center.
 Return non-nil if the target was found."
   (let* ((window (pr-review--find-jump-window))
          (jump (lambda ()
-                 (prog1 (when-let* ((target (funcall goto-function)))
-                          (let ((section (if (eieio-object-p target)
-                                             target
-                                           (magit-current-section))))
-                            (while section
-                              (when (oref section hidden)
-                                (magit-section-show section))
-                              (setq section (oref section parent))))
-                          t)
+                 (prog1 (pr-review--goto-and-show goto-function)
                    (recenter (and window at-top 0)))))
          found)
     (if window
@@ -429,6 +435,37 @@ the header of the next one."
             (setq result (cons (line-beginning-position 2) t)))))
         (forward-line))
       (or result (cons (marker-position end) nil)))))
+
+(defun pr-review--goto-nearest-line (section line deleted)
+  "Go to the line nearest to right-side LINE in file SECTION of the diff.
+If DELETED is non-nil, go to the first of the deleted lines next to LINE
+instead, if there are any: those after it or, for line 1, before it.
+
+Return the number of the right-side line used, the symbol `deleted', or
+nil if the file has no lines in the diff, in which case go to its heading."
+  (let ((end (oref section end))
+        (previous 0)  ;; number of the last right-side line seen
+        nearest nearest-position deleted-position)
+    (goto-char (oref section start))
+    (while (< (point) end)
+      (let ((right (alist-get 'line (get-text-property (point) 'pr-review-diff-line-right)))
+            (left (alist-get 'line (get-text-property (point) 'pr-review-diff-line-left))))
+        (cond
+         (right
+          (setq previous right)
+          (when (or (null nearest)
+                    (< (abs (- right line)) (abs (- nearest line))))
+            (setq nearest right
+                  nearest-position (point))))
+         ((and left
+               deleted
+               (not deleted-position)
+               (or (= previous line)
+                   (and (= line 1) (= previous 0) (= left 1))))
+          (setq deleted-position (point)))))
+      (forward-line))
+    (goto-char (or deleted-position nearest-position (oref section start)))
+    (if deleted-position 'deleted nearest)))
 
 (defun pr-review--goto-thread-link (thread-id)
   "Go to the link to the thread with THREAD-ID in the diff, if there is one."

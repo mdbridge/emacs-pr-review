@@ -425,5 +425,95 @@ Each is (ID PATH SIDE LINE)."
             (should (eq (get-text-property beg 'face) 'pr-review-in-diff-thread-title-face))
             (should (eq (get-text-property (1- end) 'face) 'pr-review-button-face))))))))
 
+;;; Going from a file to the diff
+
+(ert-deftest pr-review-goto-test-nearest-line ()
+  (with-temp-buffer
+    (pr-review-tests--draw '(("twenty" "a.txt" "RIGHT" 20)))
+    (let ((go (lambda (path line &optional deleted)
+                (let ((result (pr-review--goto-nearest-line
+                               (pr-review--find-diff-file-section path) line deleted)))
+                  (list result (buffer-substring-no-properties
+                                (point) (line-end-position)))))))
+      (should (equal (funcall go "a.txt" 10) '(10 " line 10")))
+      (should (equal (funcall go "a.txt" 30) '(30 "+new 30")))
+      ;; not in the diff: the nearest one, before or after
+      (should (equal (funcall go "a.txt" 1) '(10 " line 10")))
+      (should (equal (funcall go "a.txt" 15) '(11 " line 12")))
+      (should (equal (funcall go "a.txt" 25) '(29 " line 30")))
+      (should (equal (funcall go "a.txt" 99) '(31 " line 31")))
+      ;; deletions
+      (should (equal (funcall go "a.txt" 10 t) '(deleted "-old 11")))
+      (should (equal (funcall go "a.txt" 11 t) '(deleted "-old 13")))
+      (should (equal (funcall go "a.txt" 30 t) '(30 "+new 30")))
+      (should (equal (funcall go "b.txt" 1 t) '(deleted "-old")))
+      ;; no lines at all
+      (should (equal (car (funcall go "new-name.txt" 5)) nil))
+      (should (looking-at-p ".*new-name.txt")))))
+
+(ert-deftest pr-review-goto-test-nearby-deletions ()
+  "Each block of deleted lines has its own place, even if they are close."
+  (with-temp-buffer
+    (pr-review-tests--draw nil "\
+diff --git a.txt a.txt
+index 111..222 100644
+--- a.txt
++++ a.txt
+@@ -1,9 +1,4 @@
+-line 1
+ line 2
+-line 3
+ line 4
+-line 5
+-line 6
+-line 7
+ line 8
+-line 9
++line 9 changed
+")
+    (dolist (case '((1 . "-line 1") (2 . "-line 5") (3 . "-line 9")))
+      (pr-review--goto-nearest-line
+       (pr-review--find-diff-file-section "a.txt") (car case) t)
+      (should (equal (buffer-substring-no-properties (point) (line-end-position))
+                     (cdr case))))))
+
+(ert-deftest pr-review-goto-test-find-buffer ()
+  (let (buffers)
+    (cl-flet ((make (name repo head branch)
+                (let ((buffer (generate-new-buffer name)))
+                  (push buffer buffers)
+                  (with-current-buffer buffer
+                    (pr-review-tests--draw nil)
+                    (setq pr-review--pr-path (list "owner" repo 1)
+                          pr-review--pr-info `((headRefOid . ,head)
+                                               (headRefName . ,branch))))
+                  buffer)))
+      (unwind-protect
+          (let ((other-repo (make "other-repo" "other" "zzz" "mine"))
+                (recent (make "recent" "repo" "aaa" "x"))
+                (branch (make "branch" "repo" "bbb" "mine"))
+                (exact (make "exact" "renamed" "ccc" "y")))
+            (cl-letf* ((head "ccc")
+                       (current-branch "mine")
+                       ((symbol-function 'magit-rev-parse) (lambda (&rest _) head))
+                       ((symbol-function 'magit-get-current-branch) (lambda () current-branch))
+                       ((symbol-function 'magit-git-lines)
+                        (lambda (&rest _)
+                          (list "origin\tgit@github.com:me/repo.git (fetch)"
+                                "up\thttps://github.com/owner/repo (fetch)")))
+                       ((symbol-function 'buffer-list)
+                        (lambda (&rest _) (list other-repo recent branch exact))))
+              (should (equal (pr-review--find-buffer-for-file "a.txt") (cons exact t)))
+              (setq head "ddd")
+              (should (equal (pr-review--find-buffer-for-file "a.txt") (cons branch nil)))
+              (setq current-branch nil)  ;; detached
+              (should (equal (pr-review--find-buffer-for-file "a.txt") (cons recent nil)))
+              (should-not (pr-review--find-buffer-for-file "not-changed.txt"))))
+        (mapc (lambda (buffer)
+                (with-current-buffer buffer
+                  (let ((kill-buffer-query-functions nil))
+                    (kill-buffer buffer))))
+              buffers)))))
+
 (provide 'pr-review-outdated-tests)
 ;;; pr-review-outdated-tests.el ends here
