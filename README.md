@@ -127,7 +127,7 @@ There's also buttons (clickable texts) for major actions (e.g. reply, submit rev
 Some other keybindings or commands:
 
 - `C-c C-r`: refresh (reload) current buffer
-- `C-c C-v`: view current changed file under point (either HEAD or BASE version, based on current point) in a separated buffer
+- `C-c C-v`: view current changed file under point (either HEAD or BASE version, based on current point) in a separated buffer; in the original diff shown in a review thread, view the version that the thread was made on
 - `C-c C-o`: open this pull request in external browser
 - `C-c C-q`: request reviewers
 - `C-c C-l`: set labels

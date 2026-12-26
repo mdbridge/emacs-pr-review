@@ -376,17 +376,47 @@ Will confirm before sending the request."
      'refresh-after-exit)))
 
 (defun pr-review--make-temp-file (head-or-base filepath content)
-  (make-temp-file (concat (upcase (symbol-name head-or-base)) "~")
+  "Make a temp file for FILEPATH with CONTENT, and return its name.
+HEAD-OR-BASE is `head', `base', or a commit."
+  (make-temp-file (concat (if (symbolp head-or-base)
+                              (upcase (symbol-name head-or-base))
+                            (substring head-or-base 0 (min 9 (length head-or-base))))
+                          "~")
                   nil
                   (concat "~" (file-name-nondirectory filepath))
                   content))
 
+(defun pr-review--fetch-original-file (filepath commit)
+  "Fetch FILEPATH at COMMIT, which a review thread was made on.
+Signal a `user-error' if it is not available."
+  (condition-case err
+      (pr-review--fetch-file filepath commit)
+    (ghub-http-error
+     (let ((short (substring commit 0 (min 9 (length commit)))))
+       (cond
+        ((not (eql 404 (nth 1 err)))
+         (signal (car err) (cdr err)))
+        ((string-match-p "No commit found" (format "%s" (cdr err)))
+         (user-error "Commit %s is no longer available" short))
+        (t
+         (user-error "%s is not in commit %s; it may have been renamed"
+                     filepath short)))))))
+
 (defun pr-review-view-file (head-or-base filepath &optional line)
   "View the full file content in a temporary buffer.
-By default, view the file under current point (must in some diff).
-When invoked with prefix, prompt for head-or-base and filepath."
+By default, view the file under current point (must in some diff).  In the
+original diff shown in a review thread, view the version of the file that
+the thread was made on.
+When invoked with prefix, prompt for head-or-base and filepath.
+
+HEAD-OR-BASE is `head', `base', or a commit."
   (interactive
-   (let (head-or-base filepath line)
+   (let* ((original (unless current-prefix-arg
+                      (get-text-property (line-beginning-position)
+                                         'pr-review-original-line)))
+          (head-or-base (nth 0 original))
+          (filepath (nth 1 original))
+          (line (nth 2 original)))
      (when-let* ((line-info (pr-review--get-diff-line-info (point))))
        (setq head-or-base (if (equal (car line-info) "LEFT") 'base 'head)
              filepath (cadr line-info)
@@ -397,9 +427,10 @@ When invoked with prefix, prompt for head-or-base and filepath."
        (setq filepath (read-from-minibuffer "File path: " filepath)))
      (list head-or-base filepath line)))
   (when (and head-or-base filepath)
-    (let* ((content (pr-review--fetch-file filepath (pcase head-or-base
-                                                      ('head (pr-review--current-commit-head))
-                                                      ('base (pr-review--current-commit-base)))))
+    (let* ((content (pcase head-or-base
+                      ('head (pr-review--fetch-file filepath (pr-review--current-commit-head)))
+                      ('base (pr-review--fetch-file filepath (pr-review--current-commit-base)))
+                      (commit (pr-review--fetch-original-file filepath commit))))
            (tempfile (pr-review--make-temp-file head-or-base filepath content)))
       (with-current-buffer (find-file-other-window tempfile)
         (goto-char (point-min))

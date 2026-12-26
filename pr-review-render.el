@@ -741,6 +741,21 @@ START-LINE may be nil."
         (setq count (max count (length rest)))))
     (last lines count)))
 
+(defun pr-review--diff-hunk-right-lines (diff-hunk)
+  "Return the right-side line number for each line of DIFF-HUNK, as a list.
+For deleted lines and the header, that is the number of the next line
+that has one.  Return nil if DIFF-HUNK has no valid header."
+  (let ((lines (split-string diff-hunk "\n")))
+    (when (string-match (rx bos "@@ -" (+ (any digit ",")) " +" (group (+ digit)))
+                        (car lines))
+      (let ((number (string-to-number (match-string 1 (car lines)))))
+        (cons number
+              (mapcar (lambda (line)
+                        (prog1 number
+                          (unless (memq (string-to-char line) '(?- ?\\))
+                            (setq number (1+ number)))))
+                      (cdr lines)))))))
+
 (defun pr-review--insert-review-thread-section (top-comment review-thread)
   "Insert review thread section with TOP-COMMENT and REVIEW-THREAD."
   (let (placement status)
@@ -805,6 +820,7 @@ START-LINE may be nil."
                                (alist-get 'diffHunk top-comment)
                                (or .startDiffSide .diffSide)
                                .originalStartLine)))
+            (block-beg (line-beginning-position 0))  ;; including the border
             (beg (point))
             end)
         (pr-review--insert-fontified (string-join diffhunk-lines "\n") 'diff-mode
@@ -817,8 +833,23 @@ START-LINE may be nil."
                      'help-echo "Click to go to the line in diff."
                      'action (lambda (_)
                                (pr-review--jump-to-placement
-                                placement (alist-get 'id review-thread) status))))
-      (insert (propertize " \n" 'face 'pr-review-thread-diff-end-face))
+                                placement (alist-get 'id review-thread) status)))
+        (insert (propertize " \n" 'face 'pr-review-thread-diff-end-face))
+        ;; for `pr-review-view-file'
+        (when-let* ((commit (pr-review-outdated--thread-commit review-thread)))
+          (let* ((numbers (last (pr-review--diff-hunk-right-lines
+                                 (alist-get 'diffHunk top-comment))
+                                (length diffhunk-lines)))
+                 (number (car numbers)))  ;; nil if on the whole file
+            (save-excursion
+              (goto-char block-beg)
+              (while (not (eobp))
+                (when (and numbers (>= (point) beg))
+                  (setq number (pop numbers)))
+                (put-text-property (point) (line-beginning-position 2)
+                                   'pr-review-original-line
+                                   (list commit (alist-get 'path review-thread) number))
+                (forward-line))))))
       (mapc (lambda (cmt)
               (let-alist cmt
                 (magit-insert-section item-section (pr-review--review-thread-item-section .id)
