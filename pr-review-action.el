@@ -28,6 +28,7 @@
 (require 'pr-review-input)
 (require 'pr-review-api)
 (require 'magit-section)
+(require 'xref)
 (require 'magit-log)
 (require 'magit-diff)
 (require 'browse-url)
@@ -531,6 +532,7 @@ When called interactively, user can select filepath from list."
   (when-let ((section (seq-find (lambda (section) (equal (oref section value) filepath))
                                 (pr-review--find-all-file-sections magit-root-section))))
     (push-mark)
+    (xref-push-marker-stack)
     (goto-char (oref section start))
     (recenter)))
 

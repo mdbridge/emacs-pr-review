@@ -380,6 +380,7 @@ that is."
          (found (or (pr-review--find-buffer-for-file path)
                     (user-error "No open PR of this repository changes %s" path)))
          result)
+    (xref-push-marker-stack)
     (pr-review--pop-to-other-window (car found))
     (push-mark nil 'nomsg)
     (pr-review--goto-and-show
@@ -462,7 +463,9 @@ which line is used."
          (file (expand-file-name (car target) pr-review-checkout-directory)))
     (unless (file-exists-p file)
       (user-error "There is no file %s" file))
-    (pr-review--pop-to-other-window (find-file-noselect file))
+    (let ((buffer (find-file-noselect file)))
+      (xref-push-marker-stack)
+      (pr-review--pop-to-other-window buffer))
     (when line
       (push-mark nil 'nomsg)
       (when (buffer-narrowed-p)

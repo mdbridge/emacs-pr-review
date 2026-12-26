@@ -83,6 +83,8 @@ This package provides the following entrypoint:
 - `M-x pr-review-goto-line-in-diff`: from a line of a file in a checkout of the PR, go to the same place in the diff of the PR, which must already be open.  On a line with git-gutter's deletion sign, go to the deleted lines.
 - `M-x pr-review-goto-line-in-file`: the reverse; from a line of the diff, go to the same place in the file itself, in the checkout at `pr-review-checkout-directory`.
 
+These commands, `C-c C-f`, and jumps between review threads and the diff save the old position in the xref history: use `M-,` (`xref-go-back`) to return to it.  Jumps that move another window showing the same PR do not.
+
 Suggested config (especially for evil users):
 
 ```elisp

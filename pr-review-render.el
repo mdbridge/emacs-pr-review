@@ -31,6 +31,7 @@
 (require 'magit-diff)
 (require 'markdown-mode)
 (require 'shr)
+(require 'xref)
 
 (defvar-local pr-review--diff-begin-point 0)
 (defvar-local pr-review--char-pixel-width 0)
@@ -367,7 +368,8 @@ section is expanded instead of the one at the target.
 If the current buffer is also shown in another window, the jump happens
 in that window, leaving the selected window and its point alone.  In that
 case, if AT-TOP is non-nil, scroll the target to the top of the window
-instead of its center.
+instead of its center.  Otherwise, the old position is added to the xref
+history, so that `xref-go-back' returns to it.
 
 Return non-nil if the target was found."
   (let* ((window (pr-review--find-jump-window))
@@ -379,7 +381,10 @@ Return non-nil if the target was found."
         (with-selected-window window
           (setq found (funcall jump)))
       (push-mark)
-      (setq found (funcall jump)))
+      (let ((origin (point-marker)))
+        (setq found (funcall jump))
+        (unless (= origin (point))
+          (xref-push-marker-stack origin))))
     found))
 
 (defun pr-review--find-diff-file-section (path)
