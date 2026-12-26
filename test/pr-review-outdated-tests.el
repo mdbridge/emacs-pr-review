@@ -425,6 +425,31 @@ Each is (ID PATH SIDE LINE)."
             (should (eq (get-text-property beg 'face) 'pr-review-in-diff-thread-title-face))
             (should (eq (get-text-property (1- end) 'face) 'pr-review-button-face))))))))
 
+;;; Excerpts of the original diff
+
+(ert-deftest pr-review-test-diff-hunk-excerpt ()
+  (let ((pr-review-diff-hunk-limit 2)
+        (hunk "@@ -10,6 +20,6 @@ context\n a\n-b\n-c\n+d\n+e\n f\n g"))
+    (cl-flet ((excerpt (side start)
+                (string-join (pr-review--diff-hunk-excerpt hunk side start) "|")))
+      (should (equal (excerpt "RIGHT" nil) " f| g"))
+      ;; short ranges
+      (should (equal (excerpt "RIGHT" 24) " f| g"))
+      (should (equal (excerpt "RIGHT" 23) " f| g"))
+      ;; long ones
+      (should (equal (excerpt "RIGHT" 22) "+e| f| g"))
+      (should (equal (excerpt "RIGHT" 21) "+d|+e| f| g"))
+      (should (equal (excerpt "RIGHT" 20) " a|-b|-c|+d|+e| f| g"))
+      (should (equal (excerpt "LEFT" 12) "-c|+d|+e| f| g"))
+      (should (equal (excerpt "LEFT" 11) "-b|-c|+d|+e| f| g"))
+      (should (equal (excerpt "LEFT" 13) " f| g"))
+      ;; starting before the hunk, or not in it at all
+      (should (equal (excerpt "RIGHT" 5) " a|-b|-c|+d|+e| f| g"))
+      (should (equal (excerpt "RIGHT" 99) " f| g")))
+    ;; short or odd hunks
+    (should (equal (pr-review--diff-hunk-excerpt "@@ -1 +1 @@" "RIGHT" 1) '("@@ -1 +1 @@")))
+    (should (equal (pr-review--diff-hunk-excerpt "" "RIGHT" 1) '("")))))
+
 ;;; Going from a file to the diff
 
 (ert-deftest pr-review-goto-test-nearest-line ()

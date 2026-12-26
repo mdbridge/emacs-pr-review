@@ -716,6 +716,31 @@ for the first MARGIN columns, which still show the highlight."
             (move-overlay new (car range) (cdr range))
             (push new magit-section-highlight-overlays))))))))
 
+(defun pr-review--diff-hunk-excerpt (diff-hunk side start-line)
+  "Return the last lines of DIFF-HUNK, as a list of strings.
+Return `pr-review-diff-hunk-limit' lines, or more if that is needed to
+include START-LINE, a line number on SIDE (\"LEFT\" or \"RIGHT\").
+START-LINE may be nil."
+  (let* ((lines (split-string diff-hunk "\n"))
+         (count (min (length lines) pr-review-diff-hunk-limit)))
+    (when (and start-line
+               (string-match (rx bos "@@ -" (group (+ digit)) (? "," (+ digit))
+                                 " +" (group (+ digit)))
+                             (car lines)))
+      (let* ((left (equal side "LEFT"))
+             (number (string-to-number (match-string (if left 1 2) (car lines))))
+             (other-side (if left ?+ ?-))
+             (rest (cdr lines)))
+        ;; find the line, or the first one if the range starts before the hunk
+        (while (and rest
+                    (or (< number start-line)
+                        (string-prefix-p (string other-side) (car rest))))
+          (unless (memq (string-to-char (car rest)) (list other-side ?\\))
+            (setq number (1+ number)))
+          (setq rest (cdr rest)))
+        (setq count (max count (length rest)))))
+    (last lines count)))
+
 (defun pr-review--insert-review-thread-section (top-comment review-thread)
   "Insert review thread section with TOP-COMMENT and REVIEW-THREAD."
   (let (placement status)
@@ -774,12 +799,14 @@ for the first MARGIN columns, which still show the highlight."
       (insert
        (make-string pr-review-section-indent-width ?\s)
        (propertize " \n" 'face 'pr-review-thread-diff-begin-face))
-      (let ((diffhunk-lines (split-string (alist-get 'diffHunk top-comment) "\n"))
-            beg end)
-        (setq beg (point))
-        ;; diffHunk may be very long, only keep last N lines
-        (while (> (length diffhunk-lines) pr-review-diff-hunk-limit)
-          (setq diffhunk-lines (cdr diffhunk-lines)))
+      ;; diffHunk may be very long, only keep the last lines
+      (let ((diffhunk-lines (let-alist review-thread
+                              (pr-review--diff-hunk-excerpt
+                               (alist-get 'diffHunk top-comment)
+                               (or .startDiffSide .diffSide)
+                               .originalStartLine)))
+            (beg (point))
+            end)
         (pr-review--insert-fontified (string-join diffhunk-lines "\n") 'diff-mode
                                      pr-review-section-indent-width
                                      'pr-review-thread-diff-body-face)

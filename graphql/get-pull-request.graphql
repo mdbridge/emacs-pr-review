@@ -87,6 +87,7 @@ query($repo_owner:String!, $repo_name:String!, $pr_id:Int!) {
           originalLine
           startDiffSide
           startLine
+          originalStartLine
           id
           comments(first: 100) {
             nodes {

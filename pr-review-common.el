@@ -221,7 +221,8 @@ Set to nil to disable source language syntax highlighting."
   :group 'pr-review)
 
 (defcustom pr-review-diff-hunk-limit 4
-  "Maximum number of lines shown for diff hunks in review threads."
+  "Maximum number of lines shown for diff hunks in review threads.
+More are shown if a thread is about a range of lines longer than this."
   :type 'number
   :group 'pr-review)
 
