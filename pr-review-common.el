@@ -226,6 +226,12 @@ More are shown if a thread is about a range of lines longer than this."
   :type 'number
   :group 'pr-review)
 
+(defcustom pr-review-thread-context-lines 4
+  "Number of lines shown in the diff before and after some review threads.
+This is for threads about lines that are not in the diff themselves."
+  :type 'natnum
+  :group 'pr-review)
+
 (defvar pr-review-reaction-emojis
   '(("CONFUSED" . "😕")
     ("EYES" . "👀")

@@ -27,6 +27,7 @@
 (require 'pr-review-common)
 (require 'pr-review-action)
 (require 'pr-review-outdated)
+(require 'pr-review-expand)
 (require 'magit-section)
 (require 'magit-diff)
 (require 'markdown-mode)
@@ -650,6 +651,21 @@ is not in the diff."
                              (lambda () (pr-review--goto-section-with-value id))
                              'at-top)
                       (message "Thread not found")))))))))
+
+(defun pr-review--expand-diff-for-threads (diff)
+  "Return DIFF with lines added so that review threads can be shown there.
+Show `pr-review-thread-context-lines' lines around each thread that is about
+a line not in DIFF, if we have the contents of the file."
+  (when diff
+    (let (ranges)
+      (dolist (item pr-review--in-diff-review-thread-links)
+        (let ((line (pr-review-placement-line (car item))))
+          (when (and line
+                     (< 0 line)
+                     (equal (pr-review-placement-side (car item)) "RIGHT"))
+            (push (list (pr-review-placement-path (car item)) line line) ranges))))
+      (pr-review-expand-diff diff ranges #'pr-review-outdated-file-lines
+                             pr-review-thread-context-lines))))
 
 (defun pr-review--insert-in-diff-review-thread-links ()
   "Insert `pr-review--in-diff-review-thread-links' inside the diff section."
@@ -1340,7 +1356,7 @@ it can be displayed in a single line."
                           (apply #'+ (mapcar (lambda (x) (alist-get 'deletions x)) .files.nodes)))
                   (when pr-review--selected-commits
                     (format " - Only viewing selected %d commits" (length pr-review--selected-commits))))))
-      (pr-review--insert-diff diff))
+      (pr-review--insert-diff (pr-review--expand-diff-for-threads diff)))
     (insert "\n")
     (pr-review--insert-misc-action-buttons)
     (pr-review--insert-review-action-buttons)

@@ -219,12 +219,12 @@ diff --git a.txt a.txt
 index 111..222 100644
 --- a.txt
 +++ a.txt
-@@ -10,4 +10,3 @@
+@@ -10,4 +10,2 @@
  line 10
 -old 11
  line 12
 -old 13
-@@ -30,2 +29,3 @@
+@@ -31,2 +29,3 @@
  line 30
 +new 30
  line 31
@@ -300,7 +300,7 @@ Each is (ID PATH SIDE LINE)."
                      "> zero"
                      "[line 9, not part of the diff]"
                      "> nine"
-                     "@@ -10,4 +10,3 @@"
+                     "@@ -10,4 +10,2 @@"
                      " line 10"
                      "> ten"
                      "> ten-b"
@@ -315,7 +315,7 @@ Each is (ID PATH SIDE LINE)."
                      "> twenty-b"
                      "[old line 20, not part of the diff]"
                      "> left-hidden"
-                     "@@ -30,2 +29,3 @@"
+                     "@@ -31,2 +29,3 @@"
                      " line 30"
                      "+new 30"
                      " line 31"
@@ -424,6 +424,87 @@ Each is (ID PATH SIDE LINE)."
             ;; only the last part looks like a button
             (should (eq (get-text-property beg 'face) 'pr-review-in-diff-thread-title-face))
             (should (eq (get-text-property (1- end) 'face) 'pr-review-button-face))))))))
+
+;;; Adding lines to the diff
+
+(defun pr-review-tests--expand (diff ranges &optional context)
+  "Expand DIFF for RANGES of a.txt and b.txt, of 40 lines, with CONTEXT."
+  (pr-review-expand-diff diff ranges
+                         (lambda (path)
+                           (when (member path '("a.txt" "b.txt"))
+                             (mapcar (lambda (i) (format "line %d" i))
+                                     (number-sequence 1 40))))
+                         context))
+
+(defun pr-review-tests--headers (diff)
+  "Return the headers of the hunks in DIFF, shortened."
+  (mapcar (lambda (line) (replace-regexp-in-string " @@\\( (not.*\\)?" (lambda (m) (if (string-suffix-p "@@" m) "" " new")) line))
+          (seq-filter (lambda (line) (string-prefix-p "@@" line)) (split-string diff "\n"))))
+
+(ert-deftest pr-review-expand-test-ranges ()
+  (cl-flet ((headers (&rest args)
+              (pr-review-tests--headers
+               (apply #'pr-review-tests--expand pr-review-tests--diff args))))
+    (let ((real '("@@ -10,4 +10,2" "@@ -31,2 +29,3" "@@ -1 +1")))
+      ;; the hunks have right-side lines 10-11 and 29-31
+      (should (equal (headers nil 4) real))
+      ;; in the diff, not in the file, not in the diff's files, or not known
+      (should (equal (headers '(("a.txt" 10 10) ("a.txt" 41 50) ("c.txt" 1 1)
+                                ("new-name.txt" 1 1))
+                              4)
+                     real))
+      ;; before, between, and after hunks; left is ahead after deleted lines
+      (should (equal (headers '(("a.txt" 2 2) ("a.txt" 20 20) ("a.txt" 40 40)) 2)
+                     '("@@ -1,4 +1,4 new" "@@ -10,4 +10,2" "@@ -20,5 +18,5 new"
+                       "@@ -31,2 +29,3" "@@ -39,3 +38,3 new" "@@ -1 +1")))
+      ;; stop at hunks, and merge
+      (should (equal (headers '(("a.txt" 28 28) ("a.txt" 9 9) ("a.txt" 24 24)) 4)
+                     '("@@ -5,5 +5,5 new" "@@ -10,4 +10,2" "@@ -22,9 +20,9 new"
+                       "@@ -31,2 +29,3" "@@ -1 +1")))
+      ;; a range over a hunk, without context; in the last hunk of a file
+      (should (equal (headers '(("a.txt" 8 14) ("b.txt" 3 4)))
+                     '("@@ -8,2 +8,2 new" "@@ -10,4 +10,2" "@@ -14,3 +12,3 new"
+                       "@@ -31,2 +29,3" "@@ -1 +1" "@@ -3,2 +3,2 new"))))))
+
+(ert-deftest pr-review-expand-test-text ()
+  ;; contents of hunks that look like something else, and the end of the diff
+  (let ((diff "diff --git a.txt a.txt\n--- a.txt\n+++ a.txt\n@@ -5,2 +5,2 @@ f\n-diff --git x x\n--- b.txt\n+++ b.txt\n+@@ -1 +1 @@\n"))
+    (should (equal (substring-no-properties
+                    (pr-review-tests--expand diff '(("a.txt" 8 8)) 1))
+                   (concat diff "@@ -7,3 +7,3 @@ (not part of the PR's changes)\n line 7\n line 8\n line 9\n")))
+    (should (eq (pr-review-tests--expand diff '(("b.txt" 8 8)) 1) diff))))
+
+(ert-deftest pr-review-expand-test-draw ()
+  (with-temp-buffer
+    (pr-review-tests--draw '(("twenty" "a.txt" "RIGHT" 20) ("nine" "a.txt" "RIGHT" 9))
+                           (pr-review-tests--expand pr-review-tests--diff
+                                                    '(("a.txt" 20 20) ("a.txt" 9 9)) 1))
+    (should (equal (seq-take (seq-drop (pr-review-tests--shown) 2) 14)
+                   '(" line 8" " line 9" "> nine" "@@ -10,4 +10,2 @@" " line 10" "-old 11"
+                     " line 12" "-old 13" "@@ -21,3 +19,3 @@ (not part of the PR's changes)"
+                     " line 19" " line 20" "> twenty" " line 21" "@@ -31,2 +29,3 @@")))
+    (cl-flet ((at (regexp) (goto-char pr-review--diff-begin-point)
+                (re-search-forward regexp) (forward-line 0) (point)))
+      ;; numbers on both sides, and going to the file
+      (at "^ line 20")
+      (should (equal (alist-get 'line (get-text-property (point) 'pr-review-diff-line-left)) 22))
+      (should (equal (pr-review--file-line-at-point) '("a.txt" . 20)))
+      ;; no comments, whether on the line or in a region with it
+      (should-error (pr-review-add-pending-review-thread) :type 'user-error)
+      (should-not (progn (at "^ line 10") (pr-review--expanded-lines-p)))
+      (let ((transient-mark-mode t))
+        (pcase-dolist (`(,from ,to ,expected)
+                       '(("^ line 10" "^-old 13" nil) ("^ line 10" "^ line 20" t)
+                         ("^ line 9" "^-old 11" t) ("^ line 10" "^ line 30" t)))
+          (let ((from (at from)))
+            (at to)
+            (goto-char (line-end-position))
+            (set-mark from)
+            (activate-mark)
+            (should (eq (and (pr-review--expanded-lines-p) t) expected))
+            (when expected
+              (should-error (pr-review-add-pending-review-thread) :type 'user-error))
+            (deactivate-mark)))))))
 
 ;;; Excerpts of the original diff
 
@@ -642,7 +723,7 @@ index 111..222 100644
                      ("^\\+new 30" "a.txt" . 30)
                      ("^-old 11" "a.txt" . 11)  ; next line
                      ("^-old 13" "a.txt" . 11)  ; none after it in the hunk
-                     ("^@@ -30" "a.txt" . 29)
+                     ("^@@ -31" "a.txt" . 29)
                      ("^> ten " "a.txt" . 10)
                      ("^> ten-b " "a.txt" . 10)
                      ("^\\[line 20" "a.txt" . 20)

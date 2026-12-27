@@ -291,15 +291,20 @@ OUTDATED."
                          (format "(%s)" label))))
        " "))))
 
+(defun pr-review-outdated-file-lines (path)
+  "Return the lines of PATH in the head of the PR, or nil if not known."
+  (let ((text (and pr-review-outdated--files
+                   (gethash (cons pr-review-outdated--head path)
+                            pr-review-outdated--files))))
+    (when (stringp text)
+      (pr-review-outdated--split-lines text))))
+
 (defun pr-review-outdated-line-text (placement)
   "Return the text of the line that PLACEMENT refers to, or nil if not known."
   (when-let* (((equal (pr-review-placement-side placement) "RIGHT"))
-              (files pr-review-outdated--files)
-              (text (gethash (cons pr-review-outdated--head (pr-review-placement-path placement))
-                             files))
-              ((stringp text))
               (line (nth (1- (pr-review-placement-line placement))
-                         (pr-review-outdated--split-lines text))))
+                         (pr-review-outdated-file-lines
+                          (pr-review-placement-path placement)))))
     (string-trim-right line "\r")))
 
 (provide 'pr-review-outdated)

@@ -156,10 +156,22 @@ Result should be an alist, where 'body will be added addtionally and passed into
                              result)))
       result)))
 
+(defun pr-review--expanded-lines-p ()
+  "Return non-nil if the current line or region has lines added to the diff.
+See `pr-review-expand-diff'."
+  (save-excursion
+    (let ((end (if (use-region-p) (1- (region-end)) (point))))
+      (goto-char (if (use-region-p) (region-beginning) (point)))
+      (text-property-any (line-beginning-position)
+                         (progn (goto-char end) (line-beginning-position 2))
+                         'pr-review-expanded t))))
+
 (defun pr-review-add-pending-review-thread ()
   "Add pending review thread under current point (must be in a diff line).
 When a region is active, the review thread is added for multiple lines."
   (interactive)
+  (when (pr-review--expanded-lines-p)
+    (user-error "Cannot comment on lines that are not part of the PR's changes"))
   (let* (region-text
          (review-thread (pr-review--get-review-thread-input-at-current-point)))
     (if (not review-thread)
