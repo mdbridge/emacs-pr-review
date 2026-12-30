@@ -1092,13 +1092,39 @@ that has one.  Return nil if DIFF-HUNK has no valid header."
                      'face 'pr-review-button-face
                      'action (lambda (_) (call-interactively #'pr-review-update-subscription))))))
 
-(defun pr-review--insert-commit-section (commits)
-  "Insert commit section for COMMITS.
-COMMITS is a list of (abbrev-sha full-sha title)"
+(defun pr-review--format-commit-date (str)
+  "Format timestamp STR from json, leaving out the year if it is this year."
+  (let ((time (date-to-time str)))
+    (propertize (format-time-string (if (equal (format-time-string "%Y" time)
+                                               (format-time-string "%Y"))
+                                        "%b %d, %H:%M"
+                                      "%b %d, %Y, %H:%M")
+                                    time)
+                'face 'pr-review-timestamp-face)))
+
+(defun pr-review--format-commit-dates (authored committed)
+  "Format the dates of a commit, given as timestamps from json.
+AUTHORED is when it was first written, and COMMITTED is when it was last
+rewritten, e.g., by a rebase.  Show COMMITTED only if it is later than
+AUTHORED by more than a minute."
+  (concat (pr-review--format-commit-date authored)
+          (when (and committed
+                     (> (- (float-time (date-to-time committed))
+                           (float-time (date-to-time authored)))
+                        60))
+            (concat "  (rewritten " (pr-review--format-commit-date committed) ")"))))
+
+(defun pr-review--insert-commit-section (commits &optional note)
+  "Insert commit section for COMMITS, with NOTE at the end of its heading.
+COMMITS is a list of (abbrev-sha full-sha title authored committed), where
+the last two are timestamps from json, or nil if not known; see
+`pr-review--format-commit-dates'.  Dates are lined up in a column."
   (magit-insert-section (pr-review--commit-section 'commit-section-id 'hide)
-    (magit-insert-heading (format "Total %d commits" (length commits)))
-    (dolist (commit commits)
-      (pcase-let ((`(,abbrev-sha ,full-sha ,title) commit))
+    (magit-insert-heading (concat (format "Total %d commits" (length commits))
+                                  (when note (concat " " note))))
+    (let ((title-width (apply #'max 0 (mapcar (lambda (commit) (string-width (nth 2 commit)))
+                                              commits))))
+      (pcase-dolist (`(,abbrev-sha ,full-sha ,title ,authored ,committed) commits)
         (insert (if (or (null pr-review--selected-commits)
                         (member full-sha pr-review--selected-commits))
                     "* "
@@ -1106,7 +1132,12 @@ COMMITS is a list of (abbrev-sha full-sha title)"
         (insert-button abbrev-sha
                        'face '(pr-review-hash-face pr-review-link-face)
                        'action (lambda (_) (pr-review-select-commit abbrev-sha)))
-        (insert " " title "\n")))))
+        (insert " " title)
+        (when authored
+          (insert (make-string (- title-width (string-width title)) ?\s)
+                  "  "
+                  (pr-review--format-commit-dates authored committed)))
+        (insert "\n")))))
 
 (defun pr-review--insert-check-section (status-check-rollup required-contexts)
   "Insert check section for STATUS-CHECK-ROLLUP and REQUIRED-CONTEXTS."
@@ -1344,8 +1375,11 @@ it can be displayed in a single line."
     (let-alist pr
       (when .commits.nodes
         (pr-review--insert-commit-section
-         (mapcar (lambda (n) (let-alist n (list .commit.abbreviatedOid .commit.oid .commit.messageHeadline)))
-                 .commits.nodes))
+         (mapcar (lambda (n) (let-alist n (list .commit.abbreviatedOid .commit.oid
+                                               .commit.messageHeadline
+                                               .commit.authoredDate .commit.committedDate)))
+                 .commits.nodes)
+         "(oldest first)")
         (insert "\n")))
     (magit-insert-section (pr-review--diff-section)
       (magit-insert-heading

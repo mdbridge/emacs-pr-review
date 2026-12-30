@@ -622,6 +622,35 @@ Each is (ID PATH SIDE LINE)."
                              message))
               (should (= (point) position)))))))))
 
+;;; The list of commits
+
+;; mid-year, so that the time zone does not matter for the year
+(ert-deftest pr-review-test-commit-date-year ()
+  (let ((year (format-time-string "%Y")))
+    (should-not (string-search year (pr-review--format-commit-date
+                                     (concat year "-06-15T10:00:00Z"))))
+    (should (string-search ", 2001, " (pr-review--format-commit-date
+                                       "2001-06-15T10:00:00Z")))))
+
+(ert-deftest pr-review-test-commit-dates ()
+  (cl-letf (((symbol-function 'pr-review--format-commit-date) #'identity))
+    (with-temp-buffer
+      (magit-section-mode)
+      (let ((inhibit-read-only t))
+        (magit-insert-section (magit-section)
+          (pr-review--insert-commit-section
+           '(("aaa" "aaa1" "Short" "2026-07-16T10:00:00Z" "2026-07-16T10:00:59Z")
+             ("bbb" "bbb1" "A longer title" "2026-07-16T10:00:00Z" "2026-07-18T11:00:00Z")
+             ("ccc" "ccc1" "No date"))
+           "(a note)")))
+      (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+        (should (string-search "Total 3 commits (a note)\n" text))
+        (should (string-search "* aaa Short           2026-07-16T10:00:00Z\n" text))
+        (should (string-search (concat "* bbb A longer title  2026-07-16T10:00:00Z"
+                                       "  (rewritten 2026-07-18T11:00:00Z)\n")
+                               text))
+        (should (string-search "* ccc No date\n" text))))))
+
 ;;; Going from a file to the diff
 
 (ert-deftest pr-review-goto-test-nearest-line ()
