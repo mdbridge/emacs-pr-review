@@ -126,7 +126,7 @@ There's also buttons (clickable texts) for major actions (e.g. reply, submit rev
 
 Some other keybindings or commands:
 
-- `C-c C-r`: refresh (reload) current buffer
+- `C-c C-r`: refresh (reload) current buffer; if only some commits are selected, go back to viewing all of them
 - `C-c C-v`: view current changed file under point (either HEAD or BASE version, based on current point) in a separated buffer; in the original diff shown in a review thread, view the version that the thread was made on
 - `C-c C-o`: open this pull request in external browser
 - `C-c C-q`: request reviewers
@@ -134,7 +134,8 @@ Some other keybindings or commands:
 - `C-c C-j`: set reactions (emojis) for comment or description under current point
 - `C-c C-f`: view current file; invoke with `C-u` prefix to select head or base
 - `C-c C-d`: open current diff; invoke with `C-u` prefix to select file
-- `M-x pr-review-select-commit`: select only some commits for review
+- `RET` on a line in the list of commits: view only that commit, or it and all later ones (GitHub only)
+- `M-x pr-review-select-commit`: select only some commits for review, e.g., just one
 
 Evil users will also find some familiar keybindings. See `describe-mode` for more details.
 

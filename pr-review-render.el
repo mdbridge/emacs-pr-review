@@ -652,6 +652,22 @@ is not in the diff."
                              'at-top)
                       (message "Thread not found")))))))))
 
+(defun pr-review--diff-stats (diff)
+  "Return (FILES ADDITIONS DELETIONS), the numbers of each in DIFF."
+  (let ((files 0) (additions 0) (deletions 0)
+        in-hunk)
+    (dolist (line (split-string (or diff "") "\n"))
+      (cond
+       ((string-prefix-p "diff --git " line)
+        (setq files (1+ files)
+              in-hunk nil))
+       ((string-prefix-p "@@ " line) (setq in-hunk t))
+       ;; before the first hunk, these are the lines with the file names
+       ((not in-hunk))
+       ((string-prefix-p "+" line) (setq additions (1+ additions)))
+       ((string-prefix-p "-" line) (setq deletions (1+ deletions)))))
+    (list files additions deletions)))
+
 (defun pr-review--expand-diff-for-threads (diff)
   "Return DIFF with lines added so that review threads can be shown there.
 Show `pr-review-thread-context-lines' lines around each thread that is about
@@ -1125,19 +1141,31 @@ the last two are timestamps from json, or nil if not known; see
     (let ((title-width (apply #'max 0 (mapcar (lambda (commit) (string-width (nth 2 commit)))
                                               commits))))
       (pcase-dolist (`(,abbrev-sha ,full-sha ,title ,authored ,committed) commits)
-        (insert (if (or (null pr-review--selected-commits)
-                        (member full-sha pr-review--selected-commits))
-                    "* "
-                  "- "))
-        (insert-button abbrev-sha
-                       'face '(pr-review-hash-face pr-review-link-face)
-                       'action (lambda (_) (pr-review-select-commit abbrev-sha)))
-        (insert " " title)
-        (when authored
-          (insert (make-string (- title-width (string-width title)) ?\s)
-                  "  "
-                  (pr-review--format-commit-dates authored committed)))
-        (insert "\n")))))
+        (let ((start (point)))
+          (insert (if (or (null pr-review--selected-commits)
+                          (member full-sha pr-review--selected-commits))
+                      "* "
+                    "- ")
+                  (propertize abbrev-sha 'face '(pr-review-hash-face pr-review-link-face))
+                  " " title)
+          (when authored
+            (insert (make-string (- title-width (string-width title)) ?\s)
+                    "  "
+                    (pr-review--format-commit-dates authored committed)))
+          (insert "\n")
+          ;; the whole line is a button, although only the hash looks like it;
+          ;; without a face of its own, text would get the one for buttons
+          (add-face-text-property start (point) 'default 'append)
+          (make-text-button
+           start (point)
+           'pr-review-commit full-sha
+           'help-echo (if (eq pr-review--forge 'gitlab)
+                          "Click to select this commit."
+                        "Click to view only this commit, or it and later ones.")
+           'action (lambda (_)
+                     (if (eq pr-review--forge 'gitlab)
+                         (pr-review-select-commit abbrev-sha)
+                       (pr-review--select-commit-at full-sha)))))))))
 
 (defun pr-review--insert-check-section (status-check-rollup required-contexts)
   "Insert check section for STATUS-CHECK-ROLLUP and REQUIRED-CONTEXTS."
@@ -1384,12 +1412,15 @@ it can be displayed in a single line."
     (magit-insert-section (pr-review--diff-section)
       (magit-insert-heading
         (let-alist pr
-          (concat (format "Files changed (%s files; %s additions, %s deletions)"
-                          (length .files.nodes)
-                          (apply #'+ (mapcar (lambda (x) (alist-get 'additions x)) .files.nodes))
-                          (apply #'+ (mapcar (lambda (x) (alist-get 'deletions x)) .files.nodes)))
+          (concat (apply #'format "Files changed (%s files; %s additions, %s deletions)"
+                         (if pr-review--selected-commits
+                             (pr-review--diff-stats diff)
+                           (list (length .files.nodes)
+                                 (apply #'+ (mapcar (lambda (x) (alist-get 'additions x)) .files.nodes))
+                                 (apply #'+ (mapcar (lambda (x) (alist-get 'deletions x)) .files.nodes)))))
                   (when pr-review--selected-commits
-                    (format " - Only viewing selected %d commits" (length pr-review--selected-commits))))))
+                    (format " - Only viewing selected %d commits (refresh to view all)"
+                            (length pr-review--selected-commits))))))
       (pr-review--insert-diff (pr-review--expand-diff-for-threads diff)))
     (insert "\n")
     (pr-review--insert-misc-action-buttons)

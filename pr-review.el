@@ -185,15 +185,21 @@ Which means that all sections are collapsed."
     (magit-map-sections 'magit-section-maybe-update-visibility-indicator)
     (apply #'message "PR %s/%s/%s loaded" pr-review--pr-path)))
 
-(defun pr-review-refresh (&optional clear-pending-reviews)
+(defun pr-review-refresh (&optional clear-pending-reviews all-commits)
   "Fetch and reload current PrReview buffer.
 If CLEAR-PENDING-REVIEWS is not nil, delete pending reviews if any,
-otherwise, ask interactively."
-  (interactive)
+otherwise, ask interactively.
+If ALL-COMMITS is not nil, as when called interactively, go back to
+showing all commits if only some were selected."
+  (interactive (list nil t))
   (when (and pr-review--pending-review-threads
              (or clear-pending-reviews
                  (not (yes-or-no-p "Keep pending review threads (may not work if the changes are updated)? "))))
     (setq-local pr-review--pending-review-threads nil))
+  (when all-commits
+    (setq pr-review--selected-commits nil
+          pr-review--selected-commit-base nil
+          pr-review--selected-commit-head nil))
   (pr-review--refresh-internal))
 
 ;;;###autoload

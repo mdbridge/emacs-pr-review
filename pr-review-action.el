@@ -716,6 +716,41 @@ Return t if found, nil otherwise."
                 .commit.oid)))))
   (pr-review-refresh))
 
+(defun pr-review--select-commit-at (oid)
+  "Select the commit with OID for review, asking whether to include later ones.
+If that is all the commits, go back to the normal view of the PR.  Not for
+GitLab, which lists commits in the opposite order."
+  (let* ((oids (mapcar (lambda (n) (let-alist n .commit.oid))
+                       (let-alist pr-review--pr-info .commits.nodes)))
+         (index (or (seq-position oids oid)
+                    (user-error "Commit not found")))
+         (head (alist-get 'headRefOid pr-review--pr-info))
+         (later (or (equal oid head)
+                    (y-or-n-p "Include commits after this one? ")))
+         (all (and later (zerop index))))
+    (setq pr-review--selected-commits (cond (all nil)
+                                            (later (seq-drop oids index))
+                                            (t (list oid)))
+          pr-review--selected-commit-base (unless (zerop index)
+                                            (nth (1- index) oids))
+          ;; not the last of OIDS, since we do not fetch all if there are many
+          pr-review--selected-commit-head (cond (all nil) (later head) (t oid)))
+    (pr-review--refresh-at-commit oid)))
+
+(defun pr-review--refresh-at-commit (oid)
+  "Refresh, but stay in the list of commits, on the line for OID.
+Keep that line at the same height in the window."
+  (let ((height (when (eq (window-buffer) (current-buffer))
+                  (count-screen-lines (window-start) (line-beginning-position)))))
+    (pr-review-refresh)
+    (goto-char (point-min))
+    (when-let* ((match (text-property-search-forward 'pr-review-commit oid t)))
+      (goto-char (prop-match-beginning match))
+      ;; the list is collapsed at first
+      (magit-section-show (magit-current-section))
+      (when height
+        (recenter height)))))
+
 (defun pr-review-update-reactions ()
   "Interactively select reactions for comment or description under point."
   (interactive)

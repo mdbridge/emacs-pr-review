@@ -624,6 +624,81 @@ Each is (ID PATH SIDE LINE)."
 
 ;;; The list of commits
 
+(ert-deftest pr-review-test-diff-stats ()
+  (should (equal (pr-review--diff-stats nil) '(0 0 0)))
+  (should (equal (pr-review--diff-stats
+                  (concat "diff --git a.txt a.txt\n--- a.txt\n+++ a.txt\n"
+                          "@@ -1,3 +1,3 @@\n one\n--- two\n+++ two\n+three\n-four\n"
+                          "@@ -9 +9,2 @@\n nine\n+ten\n"
+                          "diff --git b.png b.png\nBinary files b.png and b.png differ\n"
+                          "diff --git c.txt c.txt\n--- c.txt\n+++ /dev/null\n"
+                          "@@ -1 +0,0 @@\n-one\n"))
+                 '(3 3 3))))
+
+;; the commits are aaa1, bbb1, and ccc1
+(ert-deftest pr-review-test-select-commit-at ()
+  (with-temp-buffer
+    (pr-review-mode)
+    (setq pr-review--pr-info
+          '((baseRefOid . "base") (headRefOid . "ccc1")
+            (commits (nodes ((commit (oid . "aaa1") (abbreviatedOid . "aaa")))
+                            ((commit (oid . "bbb1") (abbreviatedOid . "bbb")))
+                            ((commit (oid . "ccc1") (abbreviatedOid . "ccc")))))))
+    (let (answer (asked 0))
+      (cl-letf (((symbol-function 'pr-review--refresh-internal) #'ignore)
+                ((symbol-function 'y-or-n-p)
+                 (lambda (_) (setq asked (1+ asked)) answer)))
+        (cl-flet ((state () (list pr-review--selected-commits
+                                  (pr-review--current-commit-base)
+                                  (pr-review--current-commit-head))))
+          (setq answer t)
+          (pr-review--select-commit-at "bbb1")
+          (should (equal (state) '(("bbb1" "ccc1") "aaa1" "ccc1")))
+          ;; a refresh by some other command keeps the selection
+          (pr-review-refresh)
+          (should (equal (car (state)) '("bbb1" "ccc1")))
+          ;; but one by the user does not
+          (call-interactively #'pr-review-refresh)
+          (should (equal (state) '(nil "base" "ccc1")))
+          (setq answer nil)
+          (pr-review--select-commit-at "bbb1")
+          (should (equal (state) '(("bbb1") "aaa1" "bbb1")))
+          (pr-review--select-commit-at "aaa1")
+          (should (equal (state) '(("aaa1") "base" "aaa1")))
+          ;; from the first one on is everything
+          (setq answer t)
+          (pr-review--select-commit-at "aaa1")
+          (should (equal (state) '(nil "base" "ccc1")))
+          ;; nothing to ask about the last one
+          (setq asked 0)
+          (pr-review--select-commit-at "ccc1")
+          (should (equal (state) '(("ccc1") "bbb1" "ccc1")))
+          (should (= asked 0))
+          (should-error (pr-review--select-commit-at "zzz") :type 'user-error))))))
+
+(ert-deftest pr-review-test-commit-line-is-button ()
+  (with-temp-buffer
+    (magit-section-mode)
+    (let ((inhibit-read-only t)
+          selected)
+      (magit-insert-section (magit-section)
+        (pr-review--insert-commit-section
+         '(("aaa" "aaa1" "One" "2026-07-16T10:00:00Z" "2026-07-18T10:00:00Z")
+           ("bbb" "bbb1" "Two" "2026-07-16T10:00:00Z"))))
+      (cl-letf (((symbol-function 'pr-review--select-commit-at)
+                 (lambda (oid) (setq selected oid))))
+        (goto-char (point-min))
+        (search-forward "* bbb")
+        (dolist (pos (number-sequence (line-beginning-position) (line-end-position)))
+          (setq selected nil)
+          (goto-char pos)
+          (push-button)
+          (should (equal selected "bbb1"))
+          ;; it does not look like a button
+          (should (get-text-property pos 'face)))
+        (goto-char (point-min))
+        (should-not (button-at (point)))))))
+
 ;; mid-year, so that the time zone does not matter for the year
 (ert-deftest pr-review-test-commit-date-year ()
   (let ((year (format-time-string "%Y")))
