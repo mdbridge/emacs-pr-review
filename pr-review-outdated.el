@@ -64,6 +64,17 @@ the PR is refreshed.")
 
 ;;; Fetching
 
+(defun pr-review-outdated--store-large-file (key)
+  "Fetch the file version for KEY, a (COMMIT . PATH), in a request of its own.
+Store it in `pr-review-outdated--files', unless that fails.  This is for
+files over 512000 bytes, which GraphQL does not return in full."
+  (condition-case err
+      (puthash key
+               (or (pr-review--fetch-file (cdr key) (car key)) 'unreadable)
+               pr-review-outdated--files)
+    (error (message "Failed to fetch %s for review threads: %s"
+                    (cdr key) (error-message-string err)))))
+
 (defun pr-review-outdated--fetch-batch (keys)
   "Fetch file versions for KEYS, a short list of (COMMIT . PATH).
 Store the results in `pr-review-outdated--files'."
@@ -88,13 +99,13 @@ Store the results in `pr-review-outdated--files'."
     (unless repository
       (error "No data returned for repository"))
     (cl-mapc (lambda (name key)
-               (puthash key
-                        (when-let* ((object (alist-get (intern name) repository)))
-                          (let-alist object
-                            (if (and (stringp .text) (not (eq t .isTruncated)))
-                                .text
-                              'unreadable)))
-                        pr-review-outdated--files))
+               (let-alist (alist-get (intern name) repository)
+                 (if (and (stringp .text) (eq t .isTruncated))
+                     (pr-review-outdated--store-large-file key)
+                   (puthash key
+                            (cond ((stringp .text) .text)
+                                  (.__typename 'unreadable))
+                            pr-review-outdated--files))))
              names keys)))
 
 (defun pr-review-outdated--fetch-files (keys)
