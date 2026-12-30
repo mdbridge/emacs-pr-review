@@ -668,6 +668,33 @@ is not in the diff."
        ((string-prefix-p "-" line) (setq deletions (1+ deletions)))))
     (list files additions deletions)))
 
+(defun pr-review--diff-paths (diff)
+  "Return the paths of the files in DIFF, with the new ones for renames."
+  (let (paths in-hunk)
+    (dolist (line (split-string (or diff "") "\n"))
+      (cond
+       ((string-prefix-p "diff --git " line)
+        (setq in-hunk nil)
+        ;; not a rename
+        (when (string-match (rx bos "diff --git " (group (+ nonl)) " " (backref 1) eos) line)
+          (push (match-string 1 line) paths)))
+       ((string-prefix-p "@@ " line) (setq in-hunk t))
+       ((and (not in-hunk) (string-match (rx bos (or "rename" "copy") " to " (group (+ nonl))) line))
+        (push (match-string 1 line) paths))))
+    (nreverse paths)))
+
+(defun pr-review--threads-not-shown-note (diff)
+  "Return a line about threads in files that are not in DIFF, or nil if none."
+  (let* ((paths (pr-review--diff-paths diff))
+         (items (seq-remove (lambda (item)
+                              (member (pr-review-placement-path (car item)) paths))
+                            pr-review--in-diff-review-thread-links))
+         ;; the last element says whether the thread is resolved
+         (unresolved (seq-count (lambda (item) (not (eq t (nth 4 item)))) items)))
+    (when items
+      (format "[not shown: %d review %s (%d unresolved) in files that the selected commits do not change]\n"
+              (length items) (if (= 1 (length items)) "thread" "threads") unresolved))))
+
 (defun pr-review--expand-diff-for-threads (diff)
   "Return DIFF with lines added so that review threads can be shown there.
 Show `pr-review-thread-context-lines' lines around each thread that is about
@@ -681,7 +708,8 @@ a line not in DIFF, if we have the contents of the file."
                      (equal (pr-review-placement-side (car item)) "RIGHT"))
             (push (list (pr-review-placement-path (car item)) line line) ranges))))
       (pr-review-expand-diff diff ranges #'pr-review-outdated-file-lines
-                             pr-review-thread-context-lines))))
+                             pr-review-thread-context-lines
+                             (format "(%s)" (pr-review--unchanged-lines-note))))))
 
 (defun pr-review--insert-in-diff-review-thread-links ()
   "Insert `pr-review--in-diff-review-thread-links' inside the diff section."
@@ -790,15 +818,24 @@ that has one.  Return nil if DIFF-HUNK has no valid header."
 
 (defun pr-review--insert-review-thread-section (top-comment review-thread)
   "Insert review thread section with TOP-COMMENT and REVIEW-THREAD."
-  (let (placement status)
+  (let (placement status diff-placement diff-status)
     ;; append to pr-review--in-diff-review-thread-links first
     (let-alist review-thread
       (setq placement (pr-review-outdated-lookup .id)
-            status (pr-review-outdated-status review-thread placement))
-      ;; when only some commits are selected, in-diff review threads are not displayed.
-      ;; I don't have an easy way to know if certain review threads is for the selected commits.
-      (when (null pr-review--selected-commits)
-        (push (list placement
+            status (pr-review-outdated-status review-thread placement)
+            diff-placement placement
+            diff-status status)
+      ;; when only some commits are selected, the left side is no longer the
+      ;; base of the PR, so its line numbers mean nothing
+      (when (and pr-review--selected-commits
+                 (equal (pr-review-placement-side placement) "LEFT"))
+        (setq diff-placement (copy-pr-review-placement placement)
+              diff-status (format "on line %s of the PR's base"
+                                  (pr-review-placement-line placement)))
+        (setf (pr-review-placement-side diff-placement) nil
+              (pr-review-placement-line diff-placement) nil))
+      (when (pr-review--threads-in-diff-p)
+        (push (list diff-placement
                     ;; title
                     (concat (format "> %s comments from " (length .comments.nodes))
                             (string-join
@@ -808,7 +845,7 @@ that has one.  Return nil if DIFF-HUNK has no valid header."
                                       .comments.nodes))
                              ", ")
                             (when .isResolved " - RESOLVED")
-                            (unless (string-empty-p status) (concat " - " status))
+                            (unless (string-empty-p diff-status) (concat " - " diff-status))
                             "  ")
                     ;; details
                     (let-alist (car .comments.nodes)
@@ -865,7 +902,7 @@ that has one.  Return nil if DIFF-HUNK has no valid header."
                      'help-echo "Click to go to the line in diff."
                      'action (lambda (_)
                                (pr-review--jump-to-placement
-                                placement (alist-get 'id review-thread) status)))
+                                diff-placement (alist-get 'id review-thread) diff-status)))
         (insert (propertize " \n" 'face 'pr-review-thread-diff-end-face))
         ;; for `pr-review-view-file'
         (when-let* ((commit (pr-review-outdated--thread-commit review-thread)))
@@ -1421,6 +1458,9 @@ it can be displayed in a single line."
                   (when pr-review--selected-commits
                     (format " - Only viewing selected %d commits (refresh to view all)"
                             (length pr-review--selected-commits))))))
+      (when pr-review--selected-commits
+        (when-let* ((note (pr-review--threads-not-shown-note diff)))
+          (insert (propertize note 'face 'pr-review-info-state-face))))
       (pr-review--insert-diff (pr-review--expand-diff-for-threads diff)))
     (insert "\n")
     (pr-review--insert-misc-action-buttons)

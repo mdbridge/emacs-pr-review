@@ -167,7 +167,11 @@ Which means that all sections are collapsed."
                    (pr-review--current-commit-head)))
     (unless (eq pr-review--forge 'gitlab)
       (let-alist pr-info
-        (pr-review-outdated-prepare .reviewThreads.nodes .headRefOid)))
+        (pr-review-outdated-prepare
+         .reviewThreads.nodes .headRefOid
+         ;; with fewer changes shown, any thread may be outside them
+         (when (and pr-review--selected-commits (pr-review--threads-in-diff-p))
+           (pr-review--diff-paths pr-diff)))))
     (when-let ((section (magit-current-section)))
       (setq section-id (oref section value)))
     (let ((inhibit-read-only t))

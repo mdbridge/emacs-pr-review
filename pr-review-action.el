@@ -171,7 +171,7 @@ See `pr-review-expand-diff'."
 When a region is active, the review thread is added for multiple lines."
   (interactive)
   (when (pr-review--expanded-lines-p)
-    (user-error "Cannot comment on lines that are not part of the PR's changes"))
+    (user-error "Cannot comment on lines that are %s" (pr-review--unchanged-lines-note)))
   (let* (region-text
          (review-thread (pr-review--get-review-thread-input-at-current-point)))
     (if (not review-thread)

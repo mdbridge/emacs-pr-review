@@ -134,7 +134,7 @@ Some other keybindings or commands:
 - `C-c C-j`: set reactions (emojis) for comment or description under current point
 - `C-c C-f`: view current file; invoke with `C-u` prefix to select head or base
 - `C-c C-d`: open current diff; invoke with `C-u` prefix to select file
-- `RET` on a line in the list of commits: view only that commit, or it and all later ones (GitHub only)
+- `RET` on a line in the list of commits: view only that commit, or it and all later ones (GitHub only); in the second case, review threads are still shown in the diff, with a count of those in files not shown
 - `M-x pr-review-select-commit`: select only some commits for review, e.g., just one
 
 Evil users will also find some familiar keybindings. See `describe-mode` for more details.
@@ -143,7 +143,7 @@ Evil users will also find some familiar keybindings. See `describe-mode` for mor
 
 - `pr-review-forges-alist`: configure multiple GitHub / GitLab instances (see [Configure forges](#configure-forges-pr-review-forges-alist) above).
 - `pr-review-default-hide-commenter`: a list of author login names whose review comments are collapsed (hidden) by default. Useful for hiding noisy bot comments (e.g. `'("codecov-bot" "dependabot")`). Default is `nil` (show all).
-- `pr-review-thread-context-lines`: number of lines shown before and after a review thread in the diff, when it is about a line that the PR does not change.  Default is 4.
+- `pr-review-thread-context-lines`: number of lines shown before and after a review thread in the diff, when it is about a line that the PR (or the selected commits) does not change.  Default is 4.
 
 ### Keybindings in PrReviewInput buffer
 

@@ -425,6 +425,63 @@ Each is (ID PATH SIDE LINE)."
             (should (eq (get-text-property beg 'face) 'pr-review-in-diff-thread-title-face))
             (should (eq (get-text-property (1- end) 'face) 'pr-review-button-face))))))))
 
+(ert-deftest pr-review-test-diff-paths ()
+  (should (equal (pr-review--diff-paths nil) nil))
+  (should (equal (pr-review--diff-paths pr-review-tests--diff)
+                 '("a.txt" "b.txt" "new-name.txt")))
+  (should (equal (pr-review--diff-paths
+                  "diff --git a b.txt a b.txt\n--- a b.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-rename to x\n")
+                 '("a b.txt"))))
+
+(ert-deftest pr-review-test-threads-with-selected-commits ()
+  (cl-flet ((item (path resolved)
+              (list (make-pr-review-placement :path path) "title" "details" "id" resolved)))
+    (with-temp-buffer
+      (pr-review-mode)
+      (setq pr-review--pr-info '((headRefOid . "head")))
+      (should (pr-review--threads-in-diff-p))
+      (setq pr-review--selected-commits '("x")
+            pr-review--selected-commit-head "x")
+      (should-not (pr-review--threads-in-diff-p))
+      (setq pr-review--selected-commit-head "head")
+      (should (pr-review--threads-in-diff-p))
+      (setq pr-review--in-diff-review-thread-links (list (item "a.txt" nil)))
+      (should-not (pr-review--threads-not-shown-note pr-review-tests--diff))
+      (push (item "other.txt" t) pr-review--in-diff-review-thread-links)
+      (push (item "other.txt" nil) pr-review--in-diff-review-thread-links)
+      (push (item "old-name.txt" t) pr-review--in-diff-review-thread-links)
+      (should (string-prefix-p "[not shown: 3 review threads (1 unresolved) "
+                               (pr-review--threads-not-shown-note pr-review-tests--diff))))))
+
+(ert-deftest pr-review-test-left-thread-with-selected-commits ()
+  (let ((thread '((id . "t1") (path . "a.txt") (diffSide . "LEFT") (line . 11)
+                  (subjectType . "LINE")
+                  (comments (nodes ((id . "c1") (body . "hi") (bodyHTML . "<p>hi</p>") (author (login . "me"))
+                                    (createdAt . "2026-07-16T10:00:00Z")
+                                    (diffHunk . "@@ -11 +10,0 @@\n-old 11")))))))
+    (dolist (selected '(nil ("x")))
+      (with-temp-buffer
+        (pr-review-mode)
+        (setq pr-review--pr-info '((headRefOid . "head"))
+              pr-review--selected-commits selected
+              pr-review--selected-commit-head (and selected "head"))
+        (pr-review-outdated-prepare (list thread) "head")
+        (let ((inhibit-read-only t))
+          (magit-insert-section (pr-review--root-section)
+            (pr-review--insert-review-thread-section
+             (car (let-alist thread .comments.nodes)) thread)))
+        (let* ((link (car pr-review--in-diff-review-thread-links))
+               (placement (car link)))
+          (if selected
+              (progn
+                (should-not (pr-review-placement-line placement))
+                (should (string-search "on line 11 of the PR's base" (nth 1 link))))
+            (should (equal (pr-review-placement-side placement) "LEFT"))
+            (should (= (pr-review-placement-line placement) 11))))
+        ;; the thread itself says the same either way
+        (goto-char (point-min))
+        (should (search-forward "a.txt:11" nil t))))))
+
 ;;; Adding lines to the diff
 
 (defun pr-review-tests--expand (diff ranges &optional context)

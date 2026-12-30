@@ -170,6 +170,20 @@ Same as `pr-review--fetch-compare', but cached in buffer variable."
   (let-alist pr-review--pr-info
     (or pr-review--selected-commit-head .headRefOid)))
 
+(defun pr-review--threads-in-diff-p ()
+  "Return non-nil if review threads can be shown in the diff.
+That needs the right side of the diff to be the head of the PR, since that
+is what `pr-review-outdated-prepare' works out lines for."
+  (or (null pr-review--selected-commits)
+      (equal pr-review--selected-commit-head
+             (alist-get 'headRefOid pr-review--pr-info))))
+
+(defun pr-review--unchanged-lines-note ()
+  "Return text describing lines that the diff shown does not include."
+  (if pr-review--selected-commits
+      "not part of the selected commits' changes"
+    "not part of the PR's changes"))
+
 
 (cl-defmethod pr-review--fetch-file (filepath commit)
   "Fetch file content for FILEPATH at COMMIT."

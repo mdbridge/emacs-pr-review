@@ -51,18 +51,19 @@ but none outside FROM and TO."
             (push (cons beg end) result)))))
     (nreverse result)))
 
-(defun pr-review-expand--hunk (from to offset file-lines)
+(defun pr-review-expand--hunk (from to offset file-lines note)
   "Return a hunk, as a list of lines, showing lines FROM to TO unchanged.
 These are right-side numbers; adding OFFSET gives the left-side ones.
-FILE-LINES is a vector with all lines of the right-side file."
+FILE-LINES is a vector with all lines of the right-side file.  NOTE is
+shown in the header."
   (let ((count (1+ (- to from))))
     (cons (format "@@ -%d,%d +%d,%d @@ %s"
-                  (+ from offset) count from count pr-review-expand--header-note)
+                  (+ from offset) count from count note)
           (mapcar (lambda (line)
                     (propertize (concat " " line) 'pr-review-expanded t))
                   (seq-subseq file-lines (1- from) to)))))
 
-(defun pr-review-expand-diff (diff ranges file-lines-function &optional context)
+(defun pr-review-expand-diff (diff ranges file-lines-function &optional context note)
   "Return DIFF with more unchanged lines, or DIFF itself if there are none.
 DIFF is the output of git diff --no-prefix.  RANGES is a list of (PATH
 FROM TO), where FROM and TO are right-side line numbers.  Lines that are
@@ -70,7 +71,8 @@ in DIFF already, or not in the file, are ignored.  For the others, also add
 up to CONTEXT lines before and after them.
 
 FILE-LINES-FUNCTION is called with a PATH, and should return the lines of
-the right-side version of that file, or nil if they are not known."
+the right-side version of that file, or nil if they are not known.
+NOTE is shown in the headers of the added hunks."
   (let ((lines (split-string diff "\n"))
         result added
         path file-lines file-ranges
@@ -84,7 +86,8 @@ the right-side version of that file, or nil if they are not known."
                                                    (or context 0)))
              (setq added t)
              (dolist (line (pr-review-expand--hunk
-                            beg end (- next-left next-right) file-lines))
+                            beg end (- next-left next-right) file-lines
+                            (or note pr-review-expand--header-note)))
                (push line result))))
          (finish-file ()
            (when file-ranges

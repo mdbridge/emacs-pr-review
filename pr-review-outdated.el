@@ -245,17 +245,21 @@ All needed files must have been fetched already."
                   (place "RIGHT" line label))
               (error (place nil nil "could not compare versions")))))))))))
 
-(defun pr-review-outdated-prepare (threads head)
+(defun pr-review-outdated-prepare (threads head &optional paths)
   "Work out the placements of THREADS, for use while drawing the PR.
 THREADS are all the review threads of the PR, and HEAD is its head commit.
-Fetch any file versions needed that we do not have yet.  Must be called in
-the PR's buffer, each time the PR is fetched."
+Fetch any file versions needed that we do not have yet.  Also fetch the
+files at HEAD that are in PATHS and have threads, even if they are not
+needed for the placements, for `pr-review-outdated-file-lines'.  Must be
+called in the PR's buffer, each time the PR is fetched."
   (unless pr-review-outdated--files
     (setq pr-review-outdated--files (make-hash-table :test 'equal)))
   (setq pr-review-outdated--placements (make-hash-table :test 'equal)
         pr-review-outdated--head head)
   (let (keys)
     (dolist (thread threads)
+      (when (member (alist-get 'path thread) paths)
+        (push (cons head (alist-get 'path thread)) keys))
       (when (pr-review-outdated--needs-files-p thread)
         (let ((path (alist-get 'path thread)))
           (push (cons head path) keys)
