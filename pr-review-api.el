@@ -105,6 +105,19 @@ The first entry is used as the default forge (e.g. for notifications)."
                  .message))
          (t
           (error "Error while making graphql request"))))
+      ;; If a change is refused, there is data, but it is null.  For queries,
+      ;; some things being unavailable is normal.
+      (when (and .errors
+                 (string-match-p (rx bos (* space) "mutation") query)
+                 (seq-every-p (lambda (field) (memq (cdr field) '(nil :null))) .data))
+        (error "Request refused: %s"
+               (mapconcat (lambda (err)
+                            (let-alist err
+                              ;; the message can be empty, e.g., for an empty review
+                              (if (member .message '(nil "" :null))
+                                  (format "%s (no reason given)" (or .type "unknown error"))
+                                .message)))
+                          .errors "; ")))
       .data)))
 
 (defun pr-review--execute-graphql (name variables)
@@ -180,6 +193,38 @@ nil, return CONNECTION itself."
     (let-alist (pr-review--execute-graphql 'get-pull-request variables)
       (pr-review--fetch-remaining-pages .repository.pullRequest variables))))
 
+(defun pr-review--unquote-diff-paths (diff)
+  "Return DIFF with the quotes that git puts around unusual file names removed.
+Git writes, e.g., non-ASCII letters as \\303\\251, which is not the name that
+GitHub wants.  Names that would be ambiguous without quotes are not changed."
+  (let ((quoted (rx (or bol " ") (group "\"" (* (or (not (any "\"\\\n")) (seq "\\" nonl))) "\"")
+                    (? "\t") (or eol " "))))
+    (if (not (string-match-p (rx bol (or "diff --git " "--- " "+++ " "rename " "copy ")
+                                 (* nonl) "\"")
+                             diff))
+        diff
+      (with-temp-buffer
+        (insert diff)
+        (goto-char (point-min))
+        (while (re-search-forward (rx bol "diff --git ") nil t)
+          ;; only change the headers, not the contents of the file
+          (let ((end (copy-marker
+                      (save-excursion
+                        (if (re-search-forward (rx bol (or "@@ " "diff --git ")) nil t)
+                            (line-beginning-position)
+                          (point-max))))))
+            (beginning-of-line)
+            (while (re-search-forward quoted end t)
+              (let ((name (decode-coding-string
+                           (encode-coding-string (read (match-string 1)) 'utf-8) 'utf-8)))
+                (unless (string-match-p (rx (or (any cntrl) (seq bos "\""))) name)
+                  (replace-match name t t nil 1)))
+              ;; the space after this name can be the one before the next
+              (unless (bolp) (backward-char)))
+            (goto-char end)
+            (set-marker end nil)))
+        (buffer-string)))))
+
 (cl-defmethod pr-review--fetch-compare (base-ref head-ref)
   "Fetch git diff from BASE-REF to HEAD-REF for current buffer.
 Also fix the result so that it looks like result of git diff --no-prefix."
@@ -195,6 +240,7 @@ Also fix the result so that it looks like result of git diff --no-prefix."
                     :headers '(("Accept" . "application/vnd.github.v3.diff"))
                     :reader 'ghub--decode-payload
                     (pr-review--ghub-common-request-args))))
+    (setq res (pr-review--unquote-diff-paths res))
     ;; magit-diff expects diff with --no-prefix
     (setq res (replace-regexp-in-string
                (rx line-start "diff --git a/" (group-n 1 (+? not-newline)) " b/" (backref 1) line-end)
@@ -246,7 +292,9 @@ is what `pr-review-outdated-prepare' works out lines for."
   "Fetch file content for FILEPATH at COMMIT."
   (let* ((repo-owner (car pr-review--pr-path))
          (repo-name (cadr pr-review--pr-path))
-         (url (format "/repos/%s/%s/contents/%s" repo-owner repo-name filepath)))
+         (url (format "/repos/%s/%s/contents/%s" repo-owner repo-name
+                      ;; encode, e.g., spaces, but keep the slashes
+                      (mapconcat #'url-hexify-string (split-string filepath "/") "/"))))
     (apply #'ghub-request
            "GET" url `((ref . ,commit))
            :headers '(("Accept" . "application/vnd.github.v3.raw"))
@@ -317,11 +365,14 @@ If RESOLVE-OR-UNRESOLVE is non-nil, do resolve; otherwise do unresolve."
                                 'unresolve-review-thread)
                               `((input . ((threadId . ,review-thread-id))))))
 
-(cl-defgeneric pr-review--post-review (pr-node-id commit-id event pending-threads body)
+(cl-defgeneric pr-review--post-review (pr-node-id commit-id event pending-threads body
+                                                  _posted-function)
   "Post review to PR-NODE-ID with commit COMMIT-ID.
 EVENT: review action, e.g. APPROVE;
 PENDING-THREADS: inline review threads;
-BODY: review comment body."
+BODY: review comment body;
+POSTED-FUNCTION: if the threads are posted one at a time, called with each
+element of PENDING-THREADS once it is posted."
   (let ((input `((body . ,body)
                  (commitOID . ,commit-id)
                  (event . ,event)

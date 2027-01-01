@@ -3,5 +3,6 @@ mutation($input: CreateDiffNoteInput!) {
     note {
       id
     }
+    errors
   }
 }

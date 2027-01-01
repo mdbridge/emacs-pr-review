@@ -201,11 +201,21 @@ showing all commits if only some were selected."
              (or clear-pending-reviews
                  (not (yes-or-no-p "Keep pending review threads (may not work if the changes are updated)? "))))
     (setq-local pr-review--pending-review-threads nil))
-  (when all-commits
-    (setq pr-review--selected-commits nil
-          pr-review--selected-commit-base nil
-          pr-review--selected-commit-head nil))
-  (pr-review--refresh-internal))
+  (let ((stay (and all-commits
+                   pr-review--selected-commits
+                   pr-review--pending-review-threads
+                   (not (pr-review--threads-in-diff-p))
+                   ;; they can also be for the PR's head, if one was being
+                   ;; written while the commits were selected
+                   (equal (pr-review--pending-commit)
+                          (pr-review--current-commit-head)))))
+    (when (and all-commits (not stay))
+      (setq pr-review--selected-commits nil
+            pr-review--selected-commit-base nil
+            pr-review--selected-commit-head nil))
+    (pr-review--refresh-internal)
+    (when stay
+      (message "Still viewing the selected commits, since your pending comments are for them"))))
 
 ;;;###autoload
 (defun pr-review-url-parse (url)

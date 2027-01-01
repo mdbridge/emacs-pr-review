@@ -247,6 +247,370 @@ The variable `requests' is the list of files requested by each fetch."
     (should (equal (status nil "whole file" :type "FILE" :outdated nil :line 1)
                    "(whole file)"))))
 
+;;; Commenting
+
+(defun pr-review-tests--git-diff (old new)
+  "Return a diff from text OLD to text NEW, of a file a.txt."
+  (let ((default-directory (file-name-as-directory (make-temp-file "pr-review-" t))))
+    (unwind-protect
+        (with-temp-buffer
+          (dolist (dir '("old" "new"))
+            (make-directory dir)
+            (write-region (if (equal dir "old") old new) nil (concat dir "/a.txt") nil 'silent))
+          (call-process "git" nil t nil "diff" "--no-index" "--no-prefix" "--no-color"
+                        "old/a.txt" "new/a.txt")
+          (replace-regexp-in-string (rx (or "old" "new") "/a.txt") "a.txt" (buffer-string)))
+      (delete-directory default-directory t))))
+
+(defun pr-review-tests--random-edit (lines prefix)
+  "Return LINES with some deleted, and some added that start with PREFIX."
+  (let ((count 0))
+    (seq-mapcat (lambda (line)
+                  (pcase (random 12)
+                    (0 nil)
+                    (1 (list line (format "%s %d" prefix (setq count (1+ count)))))
+                    (2 (list (format "%s %d" prefix (setq count (1+ count)))))
+                    (_ (list line))))
+                lines)))
+
+(ert-deftest pr-review-test-comment-line-random ()
+  (random "comment line")
+  (let ((text (lambda (lines) (concat (string-join lines "\n") "\n")))
+        (found 0) (refused 0))
+    (dotimes (_ 25)
+      (let* ((base (mapcar (lambda (i) (format "base %d" i)) (number-sequence 1 60)))
+             (middle (pr-review-tests--random-edit base "middle"))
+             (head (pr-review-tests--random-edit middle "head"))
+             (earlier (pr-review-tests--git-diff (funcall text base) (funcall text middle)))
+             (shown (pr-review-tests--git-diff (funcall text middle) (funcall text head)))
+             (full (pr-review-tests--git-diff (funcall text base) (funcall text head))))
+        (pcase-dolist (`(,left ,right ,_)
+                       (pr-review-comment-line--file-lines
+                        (car (pr-review-comment-line--parse shown))))
+          (let ((result (pr-review-comment-line-find "a.txt" left right shown full
+                                                     (lambda () earlier)))
+                (wanted (if right (nth (1- right) head) (nth (1- left) middle))))
+            (if (stringp result)
+                (progn
+                  (setq refused (1+ refused))
+                  ;; deleted lines of the base are always in the full diff
+                  (should (or right (not (member wanted base)))))
+              (setq found (1+ found))
+              (pcase-let ((`(,side ,line . ,_) result))
+                (should (equal wanted
+                               (nth (1- line) (if (equal side "LEFT") base head))))))))))
+    (should (< 100 found))
+    (should (< 20 refused))))
+
+(ert-deftest pr-review-test-comment-line-unknown-version ()
+  (let ((shown (pr-review-tests--git-diff "a\nb\nc\n" "a\nc\n"))
+        (other (pr-review-tests--git-diff "x\na\nb\nc\n" "a\nc\n")))
+    (should (equal (pr-review-comment-line-find "a.txt" 2 nil shown shown #'ignore)
+                   '("LEFT" 2 1 1)))
+    ;; the versions do not fit together, e.g., because of a merge
+    (should (string-prefix-p "cannot tell"
+                             (pr-review-comment-line-find "a.txt" 2 nil shown other #'ignore)))
+    (should (string-prefix-p "cannot tell"
+                             (pr-review-comment-line-find "a.txt" 2 nil shown shown
+                                                          (lambda () other))))
+    (should (string-match-p "does not change this file"
+                            (pr-review-comment-line-find "a.txt" 2 nil shown "" #'ignore)))))
+
+(ert-deftest pr-review-test-comment-line-renamed-earlier ()
+  ;; an earlier commit that does not change the contents has no hashes
+  (let* ((shown (pr-review-tests--git-diff "a\nb\nc\n" "a\nc\n"))
+         (other (pr-review-tests--git-diff "x\na\nb\nc\n" "a\nc\n"))
+         (rename "diff --git old.txt a.txt\nsimilarity index 100%\nrename from old.txt\nrename to a.txt\n")
+         (mode "diff --git a.txt a.txt\nold mode 100644\nnew mode 100755\n")
+         (full (replace-regexp-in-string "\\`diff.*\n" rename shown)))
+    (should (equal (pr-review-comment-line-find "a.txt" 2 nil shown full (lambda () rename))
+                   '("LEFT" 2 1 1)))
+    (should (equal (pr-review-comment-line-find "a.txt" 2 nil shown shown (lambda () mode))
+                   '("LEFT" 2 1 1)))
+    (should (string-prefix-p "cannot tell"
+                             (pr-review-comment-line-find "a.txt" 2 nil shown other
+                                                          (lambda () mode))))))
+
+(defun pr-review-tests--selected-region-input (base middle head count)
+  "Return input for a thread on the first COUNT lines from MIDDLE to HEAD.
+BASE, MIDDLE, and HEAD are texts of the file, the first being that of the
+PR's base."
+  (with-temp-buffer
+    (pr-review-mode)
+    (let ((inhibit-read-only t)
+          (shown (pr-review-tests--git-diff middle head)))
+      (setq pr-review--pr-info '((baseRefOid . "base") (headRefOid . "head"))
+            pr-review--selected-commits '("x")
+            pr-review--selected-commit-base "middle"
+            pr-review--selected-commit-head "head")
+      (magit-insert-section (magit-section)
+        (insert "Files changed\n")
+        (pr-review--insert-diff shown))
+      (goto-char (point-min))
+      (re-search-forward "^@@ ")
+      (forward-line)
+      (push-mark (point) t t)
+      (forward-line count)
+      (cl-letf (((symbol-function 'pr-review--fetch-compare-cached)
+                 (lambda (from to)
+                   (pcase (list from to)
+                     ('("middle" "head") shown)
+                     ('("base" "head") (pr-review-tests--git-diff base head))
+                     ('("base" "middle") (pr-review-tests--git-diff base middle)))))
+                (transient-mark-mode t))
+        (let-alist (pr-review--get-review-thread-input-at-current-point)
+          (list .startSide .startLine .side .line))))))
+
+(ert-deftest pr-review-test-comment-region-order ()
+  ;; "a" was added before "b" first, and then "b" was deleted; the full diff
+  ;; has the deleted line first
+  (should (equal (pr-review-tests--selected-region-input "b\n" "a\nb\n" "a\n" 2)
+                 '("LEFT" 1 "RIGHT" 1)))
+  ;; nothing to change if the order is the same
+  (should (equal (pr-review-tests--selected-region-input "a\nb\n" "a\nb\n" "a\n" 2)
+                 '("RIGHT" 1 "LEFT" 2)))
+  ;; the full diff has -b -c +a +d, so that from b to a there would be c too
+  (should (string-match-p
+           "another order"
+           (error-message-string
+            (should-error (pr-review-tests--selected-region-input
+                           "b\nc\n" "a\nb\nc\n" "a\nd\n" 2)
+                          :type 'user-error)))))
+
+(ert-deftest pr-review-test-unquote-diff-paths ()
+  (let ((quoted (concat "diff --git \"a/caf\\303\\251 x.txt\" \"b/caf\\303\\251 x.txt\"\n"
+                        "index 123..456 100644\n"
+                        "--- \"a/caf\\303\\251 x.txt\"\t\n+++ \"b/caf\\303\\251 x.txt\"\t\n"
+                        "@@ -1 +1 @@\n--- \"a/caf\\303\\251\"\n+b\n"))
+        (rename (concat "diff --git a/plain \"b/\\\"q\\\" \\303\\251\"\nsimilarity index 100%\n"
+                        "rename from plain\nrename to \"\\\"q\\\" \\303\\251\"\n"))
+        (plain "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-\"y\"\n+b\n"))
+    (should (equal (pr-review--unquote-diff-paths (concat plain quoted plain))
+                   (concat plain
+                           "diff --git a/caf\u00e9 x.txt b/caf\u00e9 x.txt\n"
+                           "index 123..456 100644\n"
+                           "--- a/caf\u00e9 x.txt\t\n+++ b/caf\u00e9 x.txt\t\n"
+                           ;; contents stay the same
+                           "@@ -1 +1 @@\n--- \"a/caf\\303\\251\"\n+b\n"
+                           plain)))
+    ;; a name that starts with a quote must stay quoted
+    (should (equal (pr-review--unquote-diff-paths rename)
+                   (string-replace "\"b/\\\"q\\\" \\303\\251\"" "b/\"q\" \u00e9" rename)))
+    (should (eq (pr-review--unquote-diff-paths plain) plain))))
+
+(ert-deftest pr-review-test-suggestion-text ()
+  (with-temp-buffer
+    (pr-review-mode)
+    (setq pr-review--pr-info '((baseRefOid . "base") (headRefOid . "head")))
+    (let ((inhibit-read-only t) (transient-mark-mode t) (inhibit-message t)
+          (suggestion
+           (lambda (from to)
+             (goto-char (point-min))
+             (re-search-forward from)
+             (push-mark (line-beginning-position) t t)
+             (re-search-forward to)
+             (let (text)
+               (cl-letf (((symbol-function 'pr-review--open-input-buffer)
+                          (lambda (_ open &rest _)
+                            (setq text (with-temp-buffer
+                                         (when open (funcall open))
+                                         (buffer-string))))))
+                 (pr-review-add-pending-review-thread))
+               text))))
+      (magit-insert-section (magit-section)
+        (insert "Files changed\n")
+        (pr-review--insert-diff
+         (pr-review-tests--git-diff "one\ntwo\nthree\n  - x\n" "one\nnew\n\n  - x\n")))
+      (pr-review--add-pending-review-thread-exit-callback
+       (current-buffer)
+       '((path . "a.txt") (line . 2) (side . "RIGHT") (-commit . "head")) "comment")
+      (goto-char (point-min))
+      (re-search-forward "^-three\n")
+      (insert "> 1 comments from @x  Go to thread\n")
+      (should (equal (funcall suggestion "^-two" "^   - x")
+                     "```suggestion\nnew\n\n  - x\n```"))
+      ;; the region can end inside a line
+      (should (equal (funcall suggestion "^-three" "^[+]ne")
+                     "```suggestion\nnew\n```"))
+      (should (equal (funcall suggestion "^-two" "^-three") "")))))
+
+(ert-deftest pr-review-test-view-renamed-file ()
+  (with-temp-buffer
+    (pr-review-mode)
+    (setq pr-review--pr-path '("owner" "repo" 1)
+          pr-review--pr-info '((baseRefOid . "base") (headRefOid . "head")))
+    (let ((inhibit-read-only t) requests)
+      (magit-insert-section (magit-section)
+        (insert "Files changed\n")
+        (pr-review--insert-diff
+         (concat "diff --git a/d/old.txt b/d/new \u00e9.txt\nsimilarity index 50%\n"
+                 "rename from d/old.txt\nrename to d/new \u00e9.txt\nindex 1234567..2345678 100644\n"
+                 "--- d/old.txt\n+++ d/new \u00e9.txt\n@@ -1 +1 @@\n-old line\n+new line\n")))
+      (cl-letf (((symbol-function 'ghub-request)
+                 (lambda (_method url params &rest _)
+                   (push (cons url (alist-get 'ref params)) requests)
+                   "text\n"))
+                ((symbol-function 'pr-review--ghub-common-request-args) #'ignore)
+                ((symbol-function 'pr-review--make-temp-file) #'ignore)
+                ((symbol-function 'find-file-other-window) (lambda (_) (current-buffer)))
+                ((symbol-function 'ediff-files) #'ignore))
+        (let ((old '("/repos/owner/repo/contents/d/old.txt" . "base"))
+              (new '("/repos/owner/repo/contents/d/new%20%C3%A9.txt" . "head")))
+          (dolist (item `(("^-old" ,old) ("^[+]new" ,new)))
+            (setq requests nil)
+            (goto-char (point-min))
+            (re-search-forward (car item))
+            (save-excursion (call-interactively #'pr-review-view-file))
+            (should (equal requests (cdr item))))
+          (setq requests nil)
+          (call-interactively #'pr-review-ediff-file)
+          (should (equal (reverse requests) (list old new))))))))
+
+(ert-deftest pr-review-test-gitlab-partly-submitted ()
+  (with-temp-buffer
+    (pr-review-mode)
+    (setq pr-review--forge 'gitlab
+          pr-review--diff-begin-point (point-min)
+          pr-review--pr-info '((id . "MR") (headRefOid . "h") (baseRefOid . "b")))
+    (let ((refused '("two")) (inhibit-read-only t) (inhibit-message t) sent)
+      (insert "diff\n")
+      (cl-letf (((symbol-function 'pr-review--execute-graphql)
+                 (lambda (name variables)
+                   (let ((text (let-alist variables .input.body)))
+                     (push text sent)
+                     (if (eq name 'create-note)
+                         '((createNote (note (id . 1))))
+                       (if (member text refused)
+                           '((createDiffNote (note) (errors "bad line")))
+                         '((createDiffNote (note (id . 1)) (errors)))))))))
+        (dolist (body '("one" "two" "three"))
+          (pr-review--add-pending-review-thread-exit-callback
+           (current-buffer)
+           `((newLine . 1) (-gh-compat-info (path . "a") (side . "RIGHT") (line . 1)) (-commit . "h"))
+           body))
+        (should (string-match-p
+                 "PARTLY submitted: 1 of 3.*bad line"
+                 (error-message-string
+                  (should-error (pr-review--submit-review-exit-callback
+                                 (current-buffer) "COMMENT" "body")))))
+        (should (equal (reverse sent) '("one" "two")))
+        (should (equal (mapcar (lambda (thread) (alist-get 'body thread))
+                               pr-review--pending-review-threads)
+                       '("three" "two")))
+        ;; it is not shown as pending any more, and not posted again
+        (should-not (string-match-p "one" (buffer-string)))
+        (should (string-match-p "two" (buffer-string)))
+        (should (string-match-p "three" (buffer-string)))
+        (setq sent nil refused nil)
+        (pr-review--submit-review-exit-callback (current-buffer) "COMMENT" "body")
+        (should (equal (reverse sent) '("two" "three" "body")))
+        (should-not pr-review--pending-review-threads)))))
+
+(ert-deftest pr-review-test-refused-mutation ()
+  (cl-letf* ((response nil)
+             ((symbol-function 'ghub-graphql) (lambda (&rest _) response))
+             (run (lambda (query) (pr-review--execute-graphql-raw query nil))))
+    (setq response '((data (addPullRequestReview))
+                     (errors ((type . "UNPROCESSABLE") (message . "Line could not be resolved")))))
+    (should (string-match-p "Line could not be resolved"
+                            (error-message-string (should-error (funcall run "mutation($x: Y) {}")))))
+    ;; for queries, or if only some changes failed, go on
+    (should (equal (funcall run "query {}") '((addPullRequestReview))))
+    (setq response '((data (a) (b (id . 1))) (errors ((message . "a failed")))))
+    (should (equal (funcall run "mutation {}") '((a) (b (id . 1)))))
+    (setq response '((data (a))))
+    (should (equal (funcall run "mutation {}") '((a))))))
+
+(ert-deftest pr-review-test-pending-threads-commit ()
+  (with-temp-buffer
+    (pr-review-mode)
+    (setq pr-review--diff-begin-point (point-min)
+          pr-review--pr-info
+          '((id . "PR") (baseRefOid . "base") (headRefOid . "ccc1")
+            (commits (nodes ((commit (oid . "aaa1") (abbreviatedOid . "aaa")))
+                            ((commit (oid . "bbb1") (abbreviatedOid . "bbb")))
+                            ((commit (oid . "ccc1") (abbreviatedOid . "ccc")))))))
+    (let* ((answer t) (fail t) posted
+           (thread '((path . "a") (line . 1) (side . "RIGHT") (-commit . "ccc1")
+                     (-view (line . 5))))
+           (state (lambda () (cons (length pr-review--pending-review-threads)
+                                   (pr-review--current-commit-head))))
+           (inhibit-message t))
+      (cl-letf (((symbol-function 'pr-review--refresh-internal) #'ignore)
+                ((symbol-function 'yes-or-no-p) (lambda (_) t))
+                ((symbol-function 'y-or-n-p) (lambda (_) answer))
+                ((symbol-function 'pr-review--post-review)
+                 (lambda (&rest args)
+                   (when fail (error "Line could not be resolved"))
+                   (setq posted args))))
+        (pr-review--add-pending-review-thread-exit-callback (current-buffer) (copy-alist thread) "one")
+        ;; the version stays the same with all later commits, or all of them
+        (pr-review--select-commit-at "bbb1")
+        (pr-review--select-commit-at "aaa1")
+        (should (equal (funcall state) '(1 . "ccc1")))
+        ;; but not with only an earlier commit: nothing may change then
+        (setq answer nil)
+        (should-error (pr-review--select-commit-at "bbb1") :type 'user-error)
+        (cl-letf (((symbol-function 'completing-read-multiple) (lambda (&rest _) '("bbb"))))
+          (should-error (pr-review-select-commit) :type 'user-error))
+        (should (equal (funcall state) '(1 . "ccc1")))
+        ;; the same for a thread being written while the version was changed
+        (should-error (pr-review--add-pending-review-thread-exit-callback
+                       (current-buffer) '((path . "a") (line . 1) (-commit . "bbb1")) "two")
+                      :type 'user-error)
+        (should (equal (funcall state) '(1 . "ccc1")))
+        ;; a failure keeps everything
+        (should (string-match-p
+                 "NOT submitted.*Line could not be resolved"
+                 (error-message-string
+                  (should-error (pr-review--submit-review-exit-callback
+                                 (current-buffer) "COMMENT" "body")))))
+        (should (equal (funcall state) '(1 . "ccc1")))
+        (setq fail nil)
+        (pr-review--submit-review-exit-callback (current-buffer) "COMMENT" "body")
+        (should (equal (funcall state) '(0 . "ccc1")))
+        (should (equal (seq-take posted 5) '("PR" "ccc1" "COMMENT"
+                                (((body . "one") (path . "a") (line . 1) (side . "RIGHT")))
+                                "body")))
+        ;; with threads on an earlier commit, a refresh stays there
+        (pr-review--select-commit-at "bbb1")
+        (pr-review--add-pending-review-thread-exit-callback
+         (current-buffer) '((path . "a") (line . 1) (side . "RIGHT") (-commit . "bbb1")) "three")
+        (call-interactively #'pr-review-refresh)
+        (should (equal (funcall state) '(1 . "bbb1")))
+        ;; but not if the thread is for the PR's head, since it was being
+        ;; written while the earlier commit was selected
+        (setq pr-review--pending-review-threads nil)
+        (pr-review--add-pending-review-thread-exit-callback (current-buffer) (copy-alist thread) "four")
+        (call-interactively #'pr-review-refresh)
+        (should (equal (funcall state) '(1 . "ccc1")))
+        (setq pr-review--pending-review-threads nil)
+        (pr-review--select-commit-at "bbb1")
+        (pr-review--add-pending-review-thread-exit-callback
+         (current-buffer) '((path . "a") (line . 1) (side . "RIGHT") (-commit . "bbb1")) "five")
+        ;; unless they are discarded
+        (cl-letf (((symbol-function 'yes-or-no-p) #'ignore))
+          (call-interactively #'pr-review-refresh))
+        (should (equal (funcall state) '(0 . "ccc1")))))))
+
+(ert-deftest pr-review-test-pending-thread-position ()
+  (with-temp-buffer
+    (setq pr-review--pr-info '((baseRefOid . "base") (headRefOid . "head")))
+    (let* ((view '((base . "b1") (head . "head") (path . "a") (line . 5) (side . "LEFT")))
+           (left `((path . "a") (line . 3) (side . "LEFT") (-commit . "head") (-view . ,view)))
+           (right '((path . "a") (line . 3) (side . "RIGHT") (-commit . "head")))
+           (old '((path . "a") (line . 3) (side . "RIGHT") (-commit . "older"))))
+      (should (eq (pr-review--pending-review-thread-position left) left))
+      (should (eq (pr-review--pending-review-thread-position right) right))
+      (should-not (pr-review--pending-review-thread-position old))
+      (setq pr-review--selected-commits '("x")
+            pr-review--selected-commit-head "head"
+            pr-review--selected-commit-base "b1")
+      (should (eq (pr-review--pending-review-thread-position left) view))
+      (setq pr-review--selected-commit-base "b2")
+      (should-not (pr-review--pending-review-thread-position left))
+      (should (eq (pr-review--pending-review-thread-position right) right)))))
+
 ;;; Fetching PRs with many items
 
 (defun pr-review-tests--fetch-paged (timeline threads page-size &optional fail-at)

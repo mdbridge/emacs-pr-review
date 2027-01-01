@@ -164,7 +164,8 @@
           resp)
     res))
 
-(pr-review-defmethod-gitlab pr-review--post-review (noteable-id commit-id event pending-threads body)
+(pr-review-defmethod-gitlab pr-review--post-review (noteable-id commit-id event pending-threads body
+                                                                posted-function)
   (pcase event
     ("COMMENT" nil)
     ("APPROVE" (setq body (concat "/approve\n" body)))
@@ -176,10 +177,17 @@
         (setf (alist-get 'headSha position) .diffRefs.headSha)
         (setf (alist-get 'baseSha position) .diffRefs.baseSha)
         (setf (alist-get 'startSha position) .diffRefs.startSha))
-      (pr-review--execute-graphql 'create-diff-note
-                                  `((input . ((noteableId . ,noteable-id)
-                                              (body . ,body)
-                                              (position . ,position)))))))
+      (let-alist (pr-review--execute-graphql 'create-diff-note
+                                             `((input . ((noteableId . ,noteable-id)
+                                                         (body . ,body)
+                                                         (position . ,position)))))
+        (unless .createDiffNote.note.id
+          (error "Comment refused: %s"
+                 (if .createDiffNote.errors
+                     (string-join .createDiffNote.errors "; ")
+                   "no reason given"))))
+      (when posted-function
+        (funcall posted-function thread))))
   (when body
     (pr-review--post-comment noteable-id body)))
 

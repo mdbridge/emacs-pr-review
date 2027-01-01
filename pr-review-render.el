@@ -538,18 +538,37 @@ shown as a message, if it is not nil or empty."
    #b0000000000011000]
   nil 16 'center)
 
+(defun pr-review--pending-review-thread-position (thread)
+  "Return where pending review THREAD goes in the diff shown, or nil if unknown.
+The result has the same form as THREAD itself."
+  (let-alist thread
+    (cond
+     (.-gh-compat-info)
+     ((and .-view
+           (equal .-view.base (pr-review--current-commit-base))
+           (equal .-view.head (pr-review--current-commit-head)))
+      .-view)
+     ;; otherwise, the thread has line numbers of the PR's full diff; the
+     ;; left side is different if commits are selected
+     ((and .-commit (not (equal .-commit (pr-review--current-commit-head))))
+      nil)
+     ((or (not pr-review--selected-commits) (equal .side "RIGHT"))
+      thread))))
+
 (defun pr-review--insert-in-diff-pending-review-thread (pending-review-thread &optional allow-fallback)
   "Insert a pending review thread inside the diff for PENDING-REVIEW-THREAD.
 If ALLOW-FALLBACK is non-nil, when the line for the thread cannot be found.
 It will be inserted at the beginning."
   (save-excursion
     (let ((body (alist-get 'body pending-review-thread))
-          (info (or (alist-get '-gh-compat-info pending-review-thread)
-                    pending-review-thread))
-          beg end)
-      (let-alist info
-        (when (or (pr-review--goto-diff-line .path .side .line)
+          (position (pr-review--pending-review-thread-position pending-review-thread))
+          found beg end)
+      (let-alist (or position pending-review-thread)
+        (when (or (setq found (and position
+                                   (pr-review--goto-diff-line .path .side .line)))
                   allow-fallback)
+          (unless found
+            (goto-char pr-review--diff-begin-point))
           (forward-line)
           (setq beg (point))
           (insert (apply #'propertize
@@ -557,6 +576,8 @@ It will be inserted at the beginning."
                                  (if .startLine
                                      (format "%s:%s to %s:%s" .startSide .startLine .side .line)
                                    (format "%s:%s" .side .line))
+                                 (unless found
+                                   (format " of %s (line not shown here)" .path))
                                  "\n")
                          'face 'pr-review-in-diff-pending-begin-face
                          (when pr-review-fringe-icons

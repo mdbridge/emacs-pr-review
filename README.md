@@ -136,6 +136,7 @@ Some other keybindings or commands:
 - `C-c C-d`: open current diff; invoke with `C-u` prefix to select file
 - `RET` on a line in the list of commits: view only that commit, or it and all later ones (GitHub only); in the second case, review threads are still shown in the diff, with a count of those in files not shown
 - `M-x pr-review-select-commit`: select only some commits for review, e.g., just one
+  You can comment on the selected commits; lines that GitHub would not accept are refused right away.  Submit pending comments before switching to or from a single earlier commit
 
 Evil users will also find some familiar keybindings. See `describe-mode` for more details.
 

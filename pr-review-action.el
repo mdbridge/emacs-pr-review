@@ -27,6 +27,7 @@
 (require 'pr-review-common)
 (require 'pr-review-input)
 (require 'pr-review-api)
+(require 'pr-review-comment-line)
 (require 'magit-section)
 (require 'xref)
 (require 'magit-log)
@@ -119,6 +120,7 @@
 
 
 (declare-function pr-review--insert-in-diff-pending-review-thread "pr-review-render")
+(declare-function pr-review--refresh-internal "pr-review")
 
 (defun pr-review--add-pending-review-thread-exit-callback (orig-buffer review-thread body)
   "Exit callback for adding pending review thread.
@@ -128,15 +130,115 @@ BODY is the result text user entered."
   (setf (alist-get 'body review-thread) body)
   (when (buffer-live-p orig-buffer)
     (with-current-buffer orig-buffer
+      ;; others may have been added while this one was written
+      (pr-review--check-pending-commit (alist-get '-commit review-thread))
       (let ((inhibit-read-only t))
-        (pr-review--insert-in-diff-pending-review-thread review-thread))
+        (pr-review--insert-in-diff-pending-review-thread
+         review-thread 'allow-fallback))
       (set-buffer-modified-p t)
       (push review-thread pr-review--pending-review-threads))))
+
+(defun pr-review--pending-commit ()
+  "Return the commit that the pending review threads were made on, or nil.
+It is the same for all of them, since a review is about one commit."
+  (alist-get '-commit (car pr-review--pending-review-threads)))
+
+(defun pr-review--check-pending-commit (commit)
+  "Signal an error if there are pending review threads not made on COMMIT."
+  (when-let* ((pending (pr-review--pending-commit)))
+    (unless (equal pending commit)
+      (user-error "Your %d pending comments were made on commit %s; submit them first (nothing was changed)"
+                  (length pr-review--pending-review-threads)
+                  (substring pending 0 (min 7 (length pending)))))))
+
+(defun pr-review--find-comment-line (pt)
+  "Return where GitHub accepts a comment on the diff line at PT, or nil.
+For use when only some commits are selected.  The result is (PATH SIDE LINE
+HUNK POSITION), see `pr-review-comment-line-find'; it is nil if PT is not in
+a diff line.  Signal an error if GitHub does not accept it."
+  (let (left right)
+    (save-excursion
+      (goto-char pt)
+      (beginning-of-line)
+      (setq left (get-text-property (point) 'pr-review-diff-line-left)
+            right (get-text-property (point) 'pr-review-diff-line-right)))
+    (when (or left right)
+      (let* ((path (alist-get 'path (or right left)))
+             (pr-base (alist-get 'baseRefOid pr-review--pr-info))
+             (base (pr-review--current-commit-base))
+             (head (pr-review--current-commit-head))
+             (result (pr-review-comment-line-find
+                      path (alist-get 'line left) (alist-get 'line right)
+                      (pr-review--fetch-compare-cached base head)
+                      (pr-review--fetch-compare-cached pr-base head)
+                      (lambda ()
+                        (unless (equal pr-base base)
+                          (pr-review--fetch-compare-cached pr-base base))))))
+        (when (stringp result)
+          (user-error "GitHub does not accept comments on this line: %s" result))
+        (cons path result)))))
+
+(defun pr-review--region-is-comment-lines-p (first last)
+  "Return non-nil if the region has the lines from position FIRST to LAST.
+Non-nil means that the region has all of those lines, and no others.
+The positions are those in the PR's full diff, as returned by
+`pr-review-comment-line-find'."
+  (let ((positions nil) (end (region-end)))
+    (save-excursion
+      (goto-char (region-beginning))
+      (beginning-of-line)
+      (while (and (< (point) end) (listp positions))
+        (when (or (get-text-property (point) 'pr-review-diff-line-left)
+                  (get-text-property (point) 'pr-review-diff-line-right))
+          (condition-case nil
+              (push (nth 4 (pr-review--find-comment-line (point))) positions)
+            (user-error (setq positions 'not-accepted))))
+        (unless (zerop (forward-line))
+          (goto-char end))))
+    (and (listp positions)
+         (equal (sort positions #'<) (number-sequence first last)))))
+
+(defun pr-review--get-selected-commits-thread-input (line-info start-line-info)
+  "Return review thread input while only some commits are selected.
+LINE-INFO and START-LINE-INFO are the lines as shown, the latter being nil
+if there is only one.  They are kept in `-view', for showing the thread."
+  (pcase-let ((`(,path ,side ,line ,hunk ,position)
+               (pr-review--find-comment-line
+                (if (use-region-p) (1- (region-end)) (point))))
+              (`(,_ ,start-side ,start-line ,start-hunk ,start-position)
+               (and start-line-info
+                    (pr-review--find-comment-line (region-beginning)))))
+    (when (and start-line (not (equal hunk start-hunk)))
+      (user-error "GitHub does not accept comments on these lines: they are not next to each other in the PR's full diff"))
+    ;; Deleted lines are shown before the added ones next to them, so that an
+    ;; unchanged line before a deleted one can be after it in the full diff,
+    ;; if an earlier commit added it.
+    (when (and start-line (< position start-position))
+      (unless (pr-review--region-is-comment-lines-p position start-position)
+        (user-error "GitHub does not accept comments on these lines: they are in another order in the PR's full diff; comment on a single line instead"))
+      (cl-rotatef side start-side)
+      (cl-rotatef line start-line))
+    `((path . ,path)
+      (line . ,line)
+      (side . ,side)
+      ,@(when (and start-line
+                   (not (equal (list side line) (list start-side start-line))))
+          `((startLine . ,start-line)
+            (startSide . ,start-side)))
+      (-view . ((base . ,(pr-review--current-commit-base))
+                (head . ,(pr-review--current-commit-head))
+                (path . ,(cadr line-info))
+                (line . ,(cddr line-info))
+                (side . ,(car line-info))
+                ,@(when start-line-info
+                    `((startLine . ,(cddr start-line-info))
+                      (startSide . ,(car start-line-info)))))))))
 
 (cl-defgeneric pr-review--get-review-thread-input-at-current-point ()
   "Return review thread input under current point or region.
 Must be in a diff line, return nil if not.
-Result should be an alist, where 'body will be added addtionally and passed into pr-review--post-review."
+Result should be an alist, where 'body will be added addtionally and passed into pr-review--post-review.
+Keys starting with a dash are only for our own use, and removed before that."
   (let* ((line-info (pr-review--get-diff-line-info
                      (if (use-region-p) (1- (region-end)) (point))))
          (start-line-info (when (use-region-p)
@@ -147,13 +249,16 @@ Result should be an alist, where 'body will be added addtionally and passed into
     (unless (or (null line-info)
             (and start-line-info
                  (not (equal (cadr line-info) (cadr start-line-info)))))
-      (setq result `((path . ,(cadr line-info))
-                     (line . ,(cddr line-info))
-                     (side . ,(car line-info))))
-      (when start-line-info
-        (setq result (append `((startLine . ,(cddr start-line-info))
-                               (startSide . ,(car start-line-info)))
-                             result)))
+      (if pr-review--selected-commits
+          (setq result (pr-review--get-selected-commits-thread-input
+                        line-info start-line-info))
+        (setq result `((path . ,(cadr line-info))
+                       (line . ,(cddr line-info))
+                       (side . ,(car line-info))))
+        (when start-line-info
+          (setq result (append `((startLine . ,(cddr start-line-info))
+                                 (startSide . ,(car start-line-info)))
+                               result))))
       result)))
 
 (defun pr-review--expanded-lines-p ()
@@ -166,22 +271,38 @@ See `pr-review-expand-diff'."
                          (progn (goto-char end) (line-beginning-position 2))
                          'pr-review-expanded t))))
 
+(defun pr-review--region-suggestion-text ()
+  "Return the text to start a suggested change for the region with, or nil.
+It has the lines that are in the new version of the file, so not the deleted
+ones, or those that we add to the diff, e.g., links to review threads."
+  (let ((end (region-end)) lines)
+    (save-excursion
+      (goto-char (region-beginning))
+      (beginning-of-line)
+      (while (< (point) end)
+        (when (get-text-property (point) 'pr-review-diff-line-right)
+          (push (buffer-substring-no-properties (1+ (point)) (line-end-position)) lines))
+        (unless (zerop (forward-line))
+          (goto-char end))))
+    (when lines
+      (concat (string-join (nreverse lines) "\n") "\n"))))
+
 (defun pr-review-add-pending-review-thread ()
   "Add pending review thread under current point (must be in a diff line).
 When a region is active, the review thread is added for multiple lines."
   (interactive)
-  (when (pr-review--expanded-lines-p)
+  (pr-review--check-pending-commit (pr-review--current-commit-head))
+  ;; with commits selected, such lines can still be in the PR's full diff
+  (when (and (not pr-review--selected-commits)
+             (pr-review--expanded-lines-p))
     (user-error "Cannot comment on lines that are %s" (pr-review--unchanged-lines-note)))
   (let* (region-text
          (review-thread (pr-review--get-review-thread-input-at-current-point)))
     (if (not review-thread)
         (message "Cannot add review thread at current point")
+      (push (cons '-commit (pr-review--current-commit-head)) review-thread)
       (when (use-region-p)
-        (setq region-text (replace-regexp-in-string
-                           (rx line-start (any ?+ ?- ?\s)) ""
-                           (buffer-substring-no-properties (region-beginning) (region-end))))
-        (unless (string-suffix-p "\n" region-text)
-          (setq region-text (concat region-text "\n"))))
+        (setq region-text (pr-review--region-suggestion-text)))
       (pr-review--open-input-buffer
        "Start review thread."
        (when region-text
@@ -220,6 +341,17 @@ When a region is active, the review thread is added for multiple lines."
            (pr-review-edit-pending-review-thread))
       (pr-review-add-pending-review-thread)))
 
+(defun pr-review--remove-posted-thread (thread)
+  "Remove THREAD from the pending review threads, since it was posted."
+  (setq pr-review--pending-review-threads
+        (delq thread pr-review--pending-review-threads))
+  (save-excursion
+    (goto-char (point-min))
+    (when-let* ((match (text-property-search-forward
+                        'pr-review-pending-review-thread thread #'eq)))
+      (let ((inhibit-read-only t))
+        (delete-region (prop-match-beginning match) (prop-match-end match))))))
+
 (defun pr-review--submit-review-exit-callback (orig-buffer event body)
   "Exit callback for submitting reviews.
 ORIG-BUFFER is the original pr review buffer;
@@ -227,14 +359,31 @@ EVENT is the review action user selected;
 BODY is the result text user entered."
   (when (buffer-live-p orig-buffer)
     (with-current-buffer orig-buffer
-      (let ((cleaned-threads (mapcar (lambda (thread)
-                                       (assq-delete-all '-gh-compat-info (copy-alist thread)))
-                                     pr-review--pending-review-threads)))
-        (pr-review--post-review (alist-get 'id pr-review--pr-info)
-                                (pr-review--current-commit-head)
-                                event
-                                (nreverse cleaned-threads)
-                                body))
+      (let* ((threads (reverse pr-review--pending-review-threads))
+             (cleaned-threads (mapcar (lambda (thread)
+                                        (seq-remove (lambda (item)
+                                                      (string-prefix-p "-" (symbol-name (car item))))
+                                                    thread))
+                                      threads))
+             (posted 0))
+        ;; on failure, keep the pending threads and the buffer with BODY
+        (condition-case err
+            (pr-review--post-review (alist-get 'id pr-review--pr-info)
+                                    (or (pr-review--pending-commit)
+                                        (pr-review--current-commit-head))
+                                    event
+                                    cleaned-threads
+                                    body
+                                    ;; do not post these again when retrying
+                                    (lambda (_)
+                                      (pr-review--remove-posted-thread (nth posted threads))
+                                      (setq posted (1+ posted))))
+          (error
+           (if (zerop posted)
+               (error "Review NOT submitted; your comments are kept.  %s"
+                      (error-message-string err))
+             (error "Review only PARTLY submitted: %d of %d comments were posted; the rest is kept.  %s"
+                    posted (length threads) (error-message-string err))))))
       (setq-local pr-review--pending-review-threads nil))))
 
 (defun pr-review-submit-review (event)
@@ -414,6 +563,14 @@ Signal a `user-error' if it is not available."
          (user-error "%s is not in commit %s; it may have been renamed"
                      filepath short)))))))
 
+(defun pr-review--base-path (filepath)
+  "Return the name that FILEPATH has on the left side of the diff shown.
+It is different if the file was renamed."
+  (if-let* ((section (seq-find (lambda (section) (equal filepath (oref section value)))
+                               (pr-review--find-all-file-sections magit-root-section))))
+      (substring-no-properties (or (oref section source) filepath))
+    filepath))
+
 (defun pr-review-view-file (head-or-base filepath &optional line)
   "View the full file content in a temporary buffer.
 By default, view the file under current point (must in some diff).  In the
@@ -431,7 +588,9 @@ HEAD-OR-BASE is `head', `base', or a commit."
           (line (nth 2 original)))
      (when-let* ((line-info (pr-review--get-diff-line-info (point))))
        (setq head-or-base (if (equal (car line-info) "LEFT") 'base 'head)
-             filepath (cadr line-info)
+             filepath (if (eq head-or-base 'base)
+                          (pr-review--base-path (cadr line-info))
+                        (cadr line-info))
              line (cddr line-info)))
      (when (or current-prefix-arg (null head-or-base) (null filepath))
        (let ((res (completing-read "Ref: " '("head" "base") nil t)))
@@ -460,7 +619,8 @@ When invoked with prefix, prompt for filepath."
      (when (or current-prefix-arg (null filepath))
        (setq filepath (completing-read "File:" (pr-review--find-all-file-names) nil 'require-match)))
      (list filepath)))
-  (let* ((base-content (pr-review--fetch-file filepath (pr-review--current-commit-base)))
+  (let* ((base-content (pr-review--fetch-file (pr-review--base-path filepath)
+                                              (pr-review--current-commit-base)))
          (head-content (pr-review--fetch-file filepath (pr-review--current-commit-head))))
     (ediff-files (pr-review--make-temp-file 'base filepath base-content)
                  (pr-review--make-temp-file 'head filepath head-content))))
@@ -696,6 +856,10 @@ Return t if found, nil otherwise."
     (when (seq-contains-p indices nil)
       (user-error "Invalid commit abbrev-oids"))
     (setq indices (sort (seq-uniq indices)))
+    (pr-review--check-pending-commit
+     (if indices
+         (let-alist (nth (car (last indices)) commit-nodes) .commit.oid)
+       (let-alist pr-review--pr-info (or .headRefOid .diffRefs.headSha))))
 
     (setq pr-review--selected-commits nil
           pr-review--selected-commit-base nil
@@ -714,7 +878,7 @@ Return t if found, nil otherwise."
                 (pr-review--current-commit-base)
               (let-alist (nth (- (car indices) 1) commit-nodes)
                 .commit.oid)))))
-  (pr-review-refresh))
+  (pr-review--refresh-internal))
 
 (defun pr-review--select-commit-at (oid)
   "Select the commit with OID for review, asking whether to include later ones.
@@ -728,6 +892,7 @@ GitLab, which lists commits in the opposite order."
          (later (or (equal oid head)
                     (y-or-n-p "Include commits after this one? ")))
          (all (and later (zerop index))))
+    (pr-review--check-pending-commit (if later head oid))
     (setq pr-review--selected-commits (cond (all nil)
                                             (later (seq-drop oids index))
                                             (t (list oid)))
@@ -742,7 +907,7 @@ GitLab, which lists commits in the opposite order."
 Keep that line at the same height in the window."
   (let ((height (when (eq (window-buffer) (current-buffer))
                   (count-screen-lines (window-start) (line-beginning-position)))))
-    (pr-review-refresh)
+    (pr-review--refresh-internal)
     (goto-char (point-min))
     (when-let* ((match (text-property-search-forward 'pr-review-commit oid t)))
       (goto-char (prop-match-beginning match))
