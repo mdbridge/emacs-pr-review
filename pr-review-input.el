@@ -25,7 +25,6 @@
 ;;; Code:
 
 (require 'pr-review-api)
-(require 'markdown-mode)
 
 (defvar-local pr-review--input-saved-window-config nil)
 (defvar-local pr-review--input-exit-callback nil)
