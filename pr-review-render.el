@@ -1378,6 +1378,19 @@ it can be displayed in a single line."
                 res))
             (nreverse groups))))
 
+(defun pr-review--insert-timeline-heading (&optional shown total)
+  "Insert the heading of the timeline.
+SHOWN is the number of events we have, of the TOTAL number in the PR; if
+they are nil, show no numbers.  This is a section of its own, next to the
+ones of the events rather than around them.  It is always present, and is
+the only line we add that starts with \"Timeline\", so that it can be
+searched for."
+  (magit-insert-section (pr-review--timeline-section 'timeline-section-id)
+    (magit-insert-heading
+      (cond ((null shown) "Timeline")
+            ((< shown total) (format "Timeline (last %d of %d events)" shown total))
+            (t (format "Timeline (%d %s)" shown (if (= 1 shown) "event" "events")))))))
+
 (defun pr-review--insert-pr-body (pr diff)
   "Insert main body of PR with DIFF."
   (let ((top-comment-id-to-review-thread
@@ -1421,9 +1434,15 @@ it can be displayed in a single line."
         (pr-review--insert-html .bodyHTML)
         (pr-review--maybe-insert-reactions .reactionGroups))
       (insert "\n")
-      (when (< .timelineItems.filteredCount .timelineItems.totalCount)
-        (insert (propertize (format "Timeline items truncated. Displaying last %d of %d.\n"
-                                    .timelineItems.filteredCount .timelineItems.totalCount)
+      (pr-review--insert-timeline-heading (length .timelineItems.nodes)
+                                          .timelineItems.filteredCount)
+      ;; normally everything is fetched, but that can fail
+      (when (eq t .timelineItems.pageInfo.hasPreviousPage)
+        (insert (propertize "[older events could not be loaded; refresh to try again]\n"
+                            'face 'pr-review-error-state-face)))
+      (when (eq t .reviewThreads.pageInfo.hasNextPage)
+        (insert (propertize (format "[only the first %d of %d review threads could be loaded; refresh to try again]\n"
+                                    (length .reviewThreads.nodes) .reviewThreads.totalCount)
                             'face 'pr-review-error-state-face))))
     (dolist (timeline-item timeline-items)
       (pcase (alist-get '__typename timeline-item)

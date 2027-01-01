@@ -3,336 +3,362 @@
 # live syntax, and validation errors highlighted within the text.
 
 # We'll get you started with a simple query showing your username!
-query($repo_owner:String!, $repo_name:String!, $pr_id:Int!) { 
+#
+# The timeline and the review threads can have more items than GitHub returns at
+# once.  To fetch more of them, set $first_page to false, $more_timeline and/or
+# $more_threads to true, and pass the cursors from the previous page.
+query(
+  $repo_owner:String!, $repo_name:String!, $pr_id:Int!,
+  $first_page:Boolean = true,
+  $more_timeline:Boolean = true, $timeline_before:String,
+  $more_threads:Boolean = true, $threads_after:String
+) {
   repository(owner: $repo_owner, name: $repo_name) {
     pullRequest(number: $pr_id) {
-      id
-      url
-      state
-      isDraft
-      mergeable
-      headRefName
-      headRefOid
-      baseRefName
-      baseRefOid
-      
+      ...PullRequestInfo @include(if: $first_page)
+      reviewThreads(first: 100, after: $threads_after) @include(if: $more_threads) {
+        ...ReviewThreads
+      }
+      timelineItems(last: 100, before: $timeline_before, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, ASSIGNED_EVENT, MERGED_EVENT, CLOSED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT, REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, UNASSIGNED_EVENT, REOPENED_EVENT, CROSS_REFERENCED_EVENT]) @include(if: $more_timeline) {
+        ...TimelineItems
+      }
+    }
+  }
+}
+
+fragment PullRequestInfo on PullRequest {
+  id
+  url
+  state
+  isDraft
+  mergeable
+  headRefName
+  headRefOid
+  baseRefName
+  baseRefOid
+
+  createdAt
+  title
+  body
+  bodyHTML
+  reactionGroups {
+    content
+    reactors { totalCount }
+    viewerHasReacted
+  }
+  author {
+    login
+  }
+  viewerCanUpdate
+
+  viewerCanSubscribe
+  viewerSubscription
+
+  baseRef {
+    refUpdateRule {
+      requiredStatusCheckContexts
+    }
+  }
+
+  labels(first: 100) {
+    nodes {
+      name
+      color
+    }
+  }
+
+  files(first: 100) {
+    nodes {
+      path
+      additions
+      deletions
+    }
+  }
+
+  reviewRequests(first: 100) {
+    nodes {
+      requestedReviewer {
+        __typename
+        ... on User {
+          login
+        }
+      }
+    }
+  }
+
+  latestOpinionatedReviews(first: 100) {
+    nodes {
+      author {
+        login
+      }
       createdAt
-      title
+      state
+    }
+  }
+
+  assignees(first: 100) {
+    nodes {
+      login
+    }
+  }
+
+  commits(first: 100) {
+    nodes {
+      commit {
+        oid
+        abbreviatedOid
+        messageHeadline
+        authoredDate
+        committedDate
+      }
+    }
+  }
+
+  latestCommits : commits(last: 1) {
+    nodes {
+      commit {
+        oid
+        statusCheckRollup {
+          state
+          contexts(first: 100) {
+            nodes {
+              __typename
+              ... on CheckRun {
+                name
+                status
+                conclusion
+                title
+                annotations(first: 100) {
+                  nodes {
+                    annotationLevel
+                    location {
+                      start { line }
+                      end { line }
+                    }
+                    message
+                    path
+                    title
+                  }
+                }
+              }
+              ... on StatusContext {
+                context
+                description
+                state
+                targetUrl
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fragment ReviewThreads on PullRequestReviewThreadConnection {
+  totalCount
+  pageInfo {
+    hasNextPage
+    endCursor
+  }
+  nodes {
+    isCollapsed
+    isResolved
+    isOutdated
+    subjectType
+    path
+    diffSide
+    line
+    originalLine
+    startDiffSide
+    startLine
+    originalStartLine
+    id
+    comments(first: 100) {
+      nodes {
+        id
+        databaseId
+        originalCommit {
+          oid
+        }
+        viewerCanUpdate
+        author {
+          login
+        }
+        body
+        bodyHTML
+        createdAt
+        reactionGroups {
+          content
+          reactors { totalCount }
+          viewerHasReacted
+        }
+      }
+    }
+  }
+}
+
+fragment TimelineItems on PullRequestTimelineItemsConnection {
+  pageInfo {
+    hasPreviousPage
+    startCursor
+  }
+  filteredCount
+  nodes {
+    __typename
+    ... on IssueComment {
+      id
+      databaseId
+      viewerCanUpdate
+      author {
+        login
+      }
       body
       bodyHTML
+      createdAt
       reactionGroups {
         content
         reactors { totalCount }
         viewerHasReacted
       }
+    }
+    ... on PullRequestReview {
+      id
+      databaseId
+      viewerCanUpdate
+      body
+      bodyHTML
+      state
       author {
         login
       }
-      viewerCanUpdate
-
-      viewerCanSubscribe
-      viewerSubscription
-
-      baseRef {
-        refUpdateRule {
-          requiredStatusCheckContexts
-        }
+      createdAt
+      reactionGroups {
+        content
+        reactors { totalCount }
+        viewerHasReacted
       }
 
-      labels(first: 100) {
+      comments(first: 100) {
         nodes {
-          name
-          color
-        }
-      }
-
-      files(first: 100) {
-        nodes {
+          id
+          databaseId
+          diffHunk
           path
-          additions
-          deletions
-        }
-      }
-      
-      reviewRequests(first: 100) {
-        nodes {
-          requestedReviewer {
-            __typename
-            ... on User {
-              login
-            }
-          }
-        }
-      }
-      
-      latestOpinionatedReviews(first: 100) {
-        nodes {
           author {
             login
           }
           createdAt
-          state
         }
       }
-      
-      reviewThreads(first: 100) {
-        nodes {
-          isCollapsed
-          isResolved
-          isOutdated
-          subjectType
-          path
-          diffSide
-          line
-          originalLine
-          startDiffSide
-          startLine
-          originalStartLine
-          id
-          comments(first: 100) {
-            nodes {
-              id
-              databaseId
-              originalCommit {
-                oid
-              }
-              viewerCanUpdate
-              author {
-                login
-              }
-              body
-              bodyHTML
-              createdAt
-              reactionGroups {
-                content
-                reactors { totalCount }
-                viewerHasReacted
-              }
-            }
-          }
-        }
+    }
+    ... on AssignedEvent {
+      id
+      createdAt
+      actor {
+        login
       }
-      
-      assignees(first: 100) {
-        nodes {
+      assignee {
+        ... on User {
           login
         }
       }
-
-      commits(first: 100) {
-        nodes {
-          commit {
-            oid
-            abbreviatedOid
-            messageHeadline
-            authoredDate
-            committedDate
-          }
+    }
+    ... on UnassignedEvent {
+      id
+      createdAt
+      actor {
+        login
+      }
+      assignee {
+        ... on User {
+          login
         }
       }
-
-      latestCommits : commits(last: 1) {
-        nodes {
-          commit {
-            oid
-            statusCheckRollup {
-              state
-              contexts(first: 100) {
-                nodes {
-                  __typename
-                  ... on CheckRun {
-                    name
-                    status
-                    conclusion
-                    title
-                    annotations(first: 100) {
-                      nodes {
-                        annotationLevel
-                        location {
-                          start { line }
-                          end { line }
-                        }
-                        message
-                        path
-                        title
-                      }
-                    }
-                  }
-                  ... on StatusContext {
-                    context
-                    description
-                    state
-                    targetUrl
-                  }
-                }
-              }
-            }
-          }
+    }
+    ... on MergedEvent {
+      id
+      createdAt
+      actor {
+        login
+      }
+      mergeRefName
+    }
+    ... on ClosedEvent {
+      id
+      createdAt
+      actor {
+        login
+      }
+    }
+    ... on ReopenedEvent {
+      id
+      createdAt
+      actor {
+        login
+      }
+    }
+    ... on HeadRefForcePushedEvent {
+      id
+      createdAt
+      actor {
+        login
+      }
+      beforeCommit {
+        abbreviatedOid
+      }
+      afterCommit {
+        abbreviatedOid
+      }
+    }
+    ... on PullRequestCommit {
+      id
+      commit {
+        abbreviatedOid
+        messageHeadline
+        pushedDate
+      }
+    }
+    ... on ReviewRequestedEvent {
+      id
+      createdAt
+      actor {
+        login
+      }
+      requestedReviewer {
+        ... on User {
+          login
         }
       }
-
-      timelineItems(last: 100, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, ASSIGNED_EVENT, MERGED_EVENT, CLOSED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT, REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT, UNASSIGNED_EVENT, REOPENED_EVENT, CROSS_REFERENCED_EVENT]) {
-        totalCount
-        filteredCount
-        nodes {
-          __typename
-          ... on IssueComment {
-            id
-            databaseId
-            viewerCanUpdate
-            author {
-              login
-            }
-            body
-            bodyHTML
-            createdAt
-            reactionGroups {
-              content
-              reactors { totalCount }
-              viewerHasReacted
-            }
-          }
-          ... on PullRequestReview {
-            id
-            databaseId
-            viewerCanUpdate
-            body
-            bodyHTML
-            state
-            author {
-              login
-            }
-            createdAt
-            reactionGroups {
-              content
-              reactors { totalCount }
-              viewerHasReacted
-            }
-            
-            comments(first: 100) {
-              nodes {
-                id
-                databaseId
-                diffHunk
-                path
-                author {
-                  login
-                }
-                createdAt
-              }
-            }
-          }
-          ... on AssignedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-            assignee {
-              ... on User {
-                login
-              }
-            }
-          }
-          ... on UnassignedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-            assignee {
-              ... on User {
-                login
-              }
-            }
-          }
-          ... on MergedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-            mergeRefName
-          }
-          ... on ClosedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-          }
-          ... on ReopenedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-          }
-          ... on HeadRefForcePushedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-            beforeCommit {
-              abbreviatedOid
-            }
-            afterCommit {
-              abbreviatedOid
-            }
-          }
-          ... on PullRequestCommit {
-            id
-            commit {
-              abbreviatedOid
-              messageHeadline
-              pushedDate
-            }
-          }
-          ... on ReviewRequestedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-            requestedReviewer {
-              ... on User {
-                login
-              }
-            }
-          }
-          ... on ReviewRequestRemovedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-            requestedReviewer {
-              ... on User {
-                login
-              }
-            }
-          }
-          ... on CrossReferencedEvent {
-            id
-            createdAt
-            actor {
-              login
-            }
-            source {
-              ... on Issue {
-                url
-                title
-              }
-              ... on PullRequest {
-                url
-                title
-              }
-            }
-          }
+    }
+    ... on ReviewRequestRemovedEvent {
+      id
+      createdAt
+      actor {
+        login
+      }
+      requestedReviewer {
+        ... on User {
+          login
         }
       }
-
+    }
+    ... on CrossReferencedEvent {
+      id
+      createdAt
+      actor {
+        login
+      }
+      source {
+        ... on Issue {
+          url
+          title
+        }
+        ... on PullRequest {
+          url
+          title
+        }
+      }
     }
   }
 }

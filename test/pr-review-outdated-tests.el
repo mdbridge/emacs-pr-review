@@ -247,7 +247,135 @@ The variable `requests' is the list of files requested by each fetch."
     (should (equal (status nil "whole file" :type "FILE" :outdated nil :line 1)
                    "(whole file)"))))
 
+;;; Fetching PRs with many items
+
+(defun pr-review-tests--fetch-paged (timeline threads page-size &optional fail-at)
+  "Fetch a fake PR that has the lists TIMELINE and THREADS as items.
+GitHub returns PAGE-SIZE items at once.  Request number FAIL-AT fails.
+Return (PR . REQUESTS), where REQUESTS is the number of requests made."
+  (let ((requests 0)
+        (inhibit-message t))
+    (cl-letf (((symbol-function 'pr-review--execute-graphql)
+               (lambda (_name variables)
+                 (setq requests (1+ requests))
+                 (when (eql requests fail-at)
+                   (error "Fake failure"))
+                 (let-alist variables
+                   (should (equal .pr_id 7))
+                   (let* ((first (not (assq 'first_page variables)))
+                          (end (if .timeline_before
+                                   (string-to-number .timeline_before)
+                                 (length timeline)))
+                          (start (max 0 (- end page-size)))
+                          (from (if .threads_after (string-to-number .threads_after) 0))
+                          (to (min (length threads) (+ from page-size))))
+                     `((repository
+                        (pullRequest
+                         ,@(when first '((title . "PR")))
+                         ,@(when (or first .more_timeline)
+                             `((timelineItems
+                                (filteredCount . ,end)
+                                (pageInfo (hasPreviousPage . ,(< 0 start))
+                                          (startCursor . ,(number-to-string start)))
+                                (nodes . ,(seq-subseq timeline start end)))))
+                         ,@(when (or first .more_threads)
+                             `((reviewThreads
+                                (totalCount . ,(length threads))
+                                (pageInfo (hasNextPage . ,(< to (length threads)))
+                                          (endCursor . ,(number-to-string to)))
+                                (nodes . ,(seq-subseq threads from to)))))))))))))
+      (with-temp-buffer
+        (setq pr-review--pr-path '("owner" "repo" "7"))
+        (cons (pr-review--fetch-pr-info) requests)))))
+
+(ert-deftest pr-review-test-fetch-all-pages ()
+  (pcase-dolist (`(,timeline-length ,threads-length ,expected-requests)
+                 '((0 0 1) (3 3 1) (4 0 2) (0 4 2) (10 2 4) (2 10 4) (10 5 4) (6 9 3)))
+    (let ((timeline (number-sequence 1 timeline-length))
+          (threads (number-sequence 101 (+ 100 threads-length))))
+      (pcase-let ((`(,pr . ,requests) (pr-review-tests--fetch-paged timeline threads 3)))
+        (let-alist pr
+          (should (equal .title "PR"))
+          (should (equal .timelineItems.nodes timeline))
+          (should (equal .timelineItems.filteredCount timeline-length))
+          (should-not .timelineItems.pageInfo.hasPreviousPage)
+          (should (equal .reviewThreads.nodes threads))
+          (should-not .reviewThreads.pageInfo.hasNextPage))
+        (should (= requests expected-requests))))))
+
+(ert-deftest pr-review-test-fetch-pages-independently ()
+  ;; a bad page for the timeline does not affect the threads
+  (pcase-dolist (`(,bad-page ,expected-requests ,still-more)
+                 '((nil 3 t)
+                   (((pageInfo (hasPreviousPage . t) (startCursor . nil))) 3 t)
+                   (((pageInfo (hasPreviousPage . t) (startCursor . "c1"))) 3 t)
+                   (((pageInfo (hasPreviousPage . nil) (startCursor . nil))) 3 nil)
+                   ;; empty, but there is progress, so go on until there is none
+                   (((pageInfo (hasPreviousPage . t) (startCursor . "c0"))) 3 t)))
+    (let ((requests 0)
+          (inhibit-message t))
+      (cl-letf (((symbol-function 'pr-review--execute-graphql)
+                 (lambda (_name variables)
+                   (setq requests (1+ requests))
+                   (should (< requests 10))
+                   (let-alist variables
+                     `((repository
+                        (pullRequest
+                         (timelineItems
+                          . ,(if (= requests 1)
+                                 '((filteredCount . 9)
+                                   (pageInfo (hasPreviousPage . t) (startCursor . "c1"))
+                                   (nodes 8 9))
+                               bad-page))
+                         (reviewThreads
+                          (totalCount . 3)
+                          (pageInfo (hasNextPage . ,(< requests 3))
+                                    (endCursor . ,(format "t%d" requests)))
+                          (nodes ,requests)))))))))
+        (with-temp-buffer
+          (setq pr-review--pr-path '("owner" "repo" 7))
+          (let-alist (pr-review--fetch-pr-info)
+            (should (equal .reviewThreads.nodes '(1 2 3)))
+            (should-not .reviewThreads.pageInfo.hasNextPage)
+            (should (equal .timelineItems.nodes '(8 9)))
+            (should (eq still-more .timelineItems.pageInfo.hasPreviousPage)))
+          (should (= requests expected-requests)))))))
+
+(ert-deftest pr-review-test-fetch-all-pages-failure ()
+  ;; keep what we have, and remember that it is not everything
+  (let-alist (car (pr-review-tests--fetch-paged (number-sequence 1 10)
+                                                (number-sequence 101 105) 3 3))
+    (should (equal .timelineItems.nodes '(5 6 7 8 9 10)))
+    (should (equal .timelineItems.filteredCount 10))
+    (should (eq t .timelineItems.pageInfo.hasPreviousPage))
+    (should (equal .reviewThreads.nodes '(101 102 103 104 105)))
+    (should-not .reviewThreads.pageInfo.hasNextPage))
+  ;; without the first page, there is nothing to show
+  (should-error (pr-review-tests--fetch-paged '(1) nil 3 1)))
+
 ;;; Drawing
+
+(ert-deftest pr-review-test-timeline-heading ()
+  (pcase-dolist (`(,shown ,total ,expected)
+                 '((nil nil "Timeline\n")
+                   (0 0 "Timeline (0 events)\n")
+                   (1 1 "Timeline (1 event)\n")
+                   (424 424 "Timeline (424 events)\n")
+                   (100 424 "Timeline (last 100 of 424 events)\n")))
+    (with-temp-buffer
+      (pr-review-mode)
+      (let ((inhibit-read-only t))
+        (magit-insert-section (pr-review--root-section)
+          (magit-insert-heading "title")
+          (pr-review--insert-timeline-heading shown total)
+          (insert "after\n")))
+      (should (equal (buffer-string) (concat "title\n" expected "after\n")))
+      (goto-char (point-min))
+      (forward-line)
+      (should (pr-review--timeline-section-p (magit-current-section)))
+      ;; nothing to collapse, but this must be harmless
+      (call-interactively #'magit-section-show)
+      (should (looking-at-p "Timeline")))))
 
 (defconst pr-review-tests--diff "\
 diff --git a.txt a.txt

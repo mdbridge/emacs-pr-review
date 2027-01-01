@@ -146,6 +146,7 @@ Which means that all sections are collapsed."
                                         pr-review--check-section
                                         pr-review--commit-section
                                         pr-review--description-section
+                                        pr-review--timeline-section
                                         pr-review--event-section))
   (when pr-review-fringe-icons
     (unless (and left-fringe-width (>= left-fringe-width 16))

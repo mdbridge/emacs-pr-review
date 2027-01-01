@@ -198,6 +198,7 @@
    (updatable :initform nil)
    (reaction-groups :initform nil)))
 
+(defclass pr-review--timeline-section (magit-section) ())
 (defclass pr-review--event-section (magit-section) ())
 
 (defvar-local pr-review--host nil "Remote hostname.")

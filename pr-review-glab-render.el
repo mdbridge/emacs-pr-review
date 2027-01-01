@@ -244,6 +244,7 @@
                           ;; (pr-review--maybe-insert-reactions .reactionGroups)
                           )
     (insert "\n")
+    (pr-review--insert-timeline-heading)
     (dolist (discussion .discussions.nodes)
       (let-alist discussion
         (when-let ((first-note (car .notes.nodes)))

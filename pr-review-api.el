@@ -111,17 +111,74 @@ The first entry is used as the default forge (e.g. for notifications)."
   "Execute graphql from file NAME.graphql with VARIABLES, return result."
   (pr-review--execute-graphql-raw (pr-review--get-graphql name) variables))
 
+(defun pr-review--fetch-remaining-pages (pr variables)
+  "Fetch the timeline items and review threads missing from PR, and add them.
+PR is the first page of the result of the query get-pull-request, and
+VARIABLES are the ones that were used for it.  Return the updated PR.
+
+If that fails, keep what we have.  In that case, `hasPreviousPage' of the
+timeline or `hasNextPage' of the review threads is still t."
+  (let ((timeline (alist-get 'timelineItems pr))
+        (threads (alist-get 'reviewThreads pr))
+        ;; the last cursors used; getting the same one again means that
+        ;; there was no progress, so that we have to give up on that list
+        timeline-before threads-after
+        more-timeline more-threads)
+    (condition-case err
+        (while (let ((timeline-cursor (let-alist timeline .pageInfo.startCursor))
+                     (threads-cursor (let-alist threads .pageInfo.endCursor)))
+                 (setq more-timeline (and (eq t (let-alist timeline .pageInfo.hasPreviousPage))
+                                          (stringp timeline-cursor)
+                                          (not (equal timeline-cursor timeline-before)))
+                       more-threads (and (eq t (let-alist threads .pageInfo.hasNextPage))
+                                         (stringp threads-cursor)
+                                         (not (equal threads-cursor threads-after)))
+                       timeline-before timeline-cursor
+                       threads-after threads-cursor)
+                 (or more-timeline more-threads))
+          (message "Fetching more of the PR (have %d of %d timeline items, %d of %d review threads)..."
+                   (length (alist-get 'nodes timeline)) (alist-get 'filteredCount timeline)
+                   (length (alist-get 'nodes threads)) (alist-get 'totalCount threads))
+          (let-alist (pr-review--execute-graphql
+                      'get-pull-request
+                      ;; nil is sent as false
+                      `(,@variables
+                        (first_page . nil)
+                        (more_timeline . ,more-timeline)
+                        (timeline_before . ,(or timeline-before :null))
+                        (more_threads . ,more-threads)
+                        (threads_after . ,(or threads-after :null))))
+            (when more-timeline
+              (setq timeline (pr-review--add-page
+                              timeline .repository.pullRequest.timelineItems 'before)))
+            (when more-threads
+              (setq threads (pr-review--add-page
+                             threads .repository.pullRequest.reviewThreads)))))
+      (error (message "Failed to fetch all of the PR: %s" (error-message-string err))))
+    `((timelineItems . ,timeline) (reviewThreads . ,threads) ,@pr)))
+
+(defun pr-review--add-page (connection page &optional before)
+  "Return CONNECTION with the nodes of PAGE added, and with its pageInfo.
+Add them at the end or, if BEFORE is non-nil, at the beginning.  If PAGE is
+nil, return CONNECTION itself."
+  (if (null page)
+      connection
+    (let ((old (alist-get 'nodes connection))
+          (new (alist-get 'nodes page)))
+      `((nodes . ,(if before (append new old) (append old new)))
+        (pageInfo . ,(alist-get 'pageInfo page))
+        ,@connection))))
+
 (cl-defmethod pr-review--fetch-pr-info ()
   "Fetch pr info based on current buffer's local variable."
-  (pcase-let ((`(,repo-owner ,repo-name ,pr-id) pr-review--pr-path))
-    (let-alist (pr-review--execute-graphql
-                'get-pull-request
-                `((repo_owner . ,repo-owner)
-                  (repo_name . ,repo-name)
-                  (pr_id . ,(if (numberp pr-id)
-                                pr-id
-                              (string-to-number pr-id)))))
-      .repository.pullRequest)))
+  (pcase-let* ((`(,repo-owner ,repo-name ,pr-id) pr-review--pr-path)
+               (variables `((repo_owner . ,repo-owner)
+                            (repo_name . ,repo-name)
+                            (pr_id . ,(if (numberp pr-id)
+                                          pr-id
+                                        (string-to-number pr-id))))))
+    (let-alist (pr-review--execute-graphql 'get-pull-request variables)
+      (pr-review--fetch-remaining-pages .repository.pullRequest variables))))
 
 (cl-defmethod pr-review--fetch-compare (base-ref head-ref)
   "Fetch git diff from BASE-REF to HEAD-REF for current buffer.
