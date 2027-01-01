@@ -22,7 +22,6 @@
 
 ;;
 
-;;; Code:
 
 (require 'pr-review-common)
 (require 'pr-review-listview)
